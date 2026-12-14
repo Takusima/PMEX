@@ -15,13 +15,9 @@ class MaxClient(
     private val osVersion: String = "Android",
     private val browserUserAgent: String = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36",
     private val screen: String = "unknown",
-    private val timezone: String = java.util.TimeZone.getDefault().id,
-    private val locale: String = java.util.Locale.getDefault().language
+    private val timezone: String = "UTC",
+    private val locale: String = "ru"
 ) {
-    companion object {
-        private const val TAG = "MaxClient"
-    }
-
     private val webSocket = MaxWebSocket(scope) { onConnected() }
     private var seqCounter = 0
     private var loggedIn = false
@@ -46,7 +42,6 @@ class MaxClient(
                 ) {
                     loggedIn = true
                     _authed.value = true
-                    println("[$TAG] AUTH_SYNC ok, session authenticated")
                 }
             }
         }
@@ -123,7 +118,6 @@ class MaxClient(
         awaitingLoginConfig = false
         loggedIn = false
         _authed.value = false
-        println("[$TAG] Connected, sending LOGIN")
         sendLogin()
     }
 
@@ -135,7 +129,6 @@ class MaxClient(
         val auth = savedAuth ?: return
         val token = auth["token"]?.toString() ?: return
 
-        println("[$TAG] Got LOGIN config, sending AUTH_SYNC (19) with token")
 
         // Web client: th.cmd(19,{token:c.savedAuth.token,chatsCount:50,lastLogin:...,interactive:...})
         val seq = nextSeq()
@@ -267,6 +260,16 @@ class MaxClient(
         val payload = mapOf(
             "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
             "subscribe" to true
+        )
+        webSocket.sendRequest(seq, Opcodes.SUBSCRIBE_UNSUBSCRIBE, payload)
+        return seq
+    }
+
+    fun unsubscribeChat(chatId: Long): Int {
+        val seq = nextSeq()
+        val payload = mapOf(
+            "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
+            "subscribe" to false
         )
         webSocket.sendRequest(seq, Opcodes.SUBSCRIBE_UNSUBSCRIBE, payload)
         return seq
@@ -509,13 +512,26 @@ class MaxClient(
         }
     }
 
-    fun markRead(chatId: Long, messageId: Long): Int {
+    fun markRead(chatId: Long, messageId: Long, mark: Long = System.currentTimeMillis()): Int {
         val seq = nextSeq()
         val payload = mapOf(
+            "type" to "READ_MESSAGE",
             "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
-            "messageId" to com.freemax.api.protocol.MsgPack.BigInt(messageId)
+            "messageId" to messageId.toString(),
+            "mark" to com.freemax.api.protocol.MsgPack.BigInt(mark)
         )
         webSocket.sendRequest(seq, Opcodes.MARK_READ, payload)
+        return seq
+    }
+
+    fun chatOperation(chatId: Long, operation: String, userIds: List<Long>): Int {
+        val seq = nextSeq()
+        val payload = mapOf(
+            "operation" to operation,
+            "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
+            "userIds" to userIds.map { com.freemax.api.protocol.MsgPack.BigInt(it) }
+        )
+        webSocket.sendRequest(seq, Opcodes.CHAT_OPERATION, payload)
         return seq
     }
 

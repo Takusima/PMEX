@@ -32,6 +32,8 @@ object Opcodes {
     const val PHONE_AUTH_REQUEST = 224
     const val PHONE_AUTH_START = 288
     const val PHONE_AUTH_CHECK = 289
+    const val QR_AUTH_REQUEST = 288
+    const val QR_AUTH_POLL = 289
     const val PHONE_AUTH_CHECK2 = 291
 
     // Chats
@@ -48,6 +50,7 @@ object Opcodes {
     // Messages (verified: 66=delete {chatId,messageIds,forMe}, forwards go via 64+link)
     const val LOAD_MESSAGES = 49
     const val LOAD_MESSAGES_CONTEXT = 51
+    const val GET_MEDIA = 51
     const val DELETE_CHAT = 54
     const val JOIN_CHAT = 57
     const val SEND_MESSAGE = 64
@@ -56,6 +59,7 @@ object Opcodes {
     const val EDIT_MESSAGE = 67
     const val LOAD_MESSAGES_BATCH = 71
     const val SEARCH_MESSAGES = 73
+    const val MSG_SEARCH_GLOBAL = 60
     const val MARK_MESSAGES_READ = 74
     const val GET_MESSAGE = 87
     const val SEARCH_MESSAGES_FULL = 89
@@ -76,18 +80,21 @@ object Opcodes {
     const val NOTIF_MSG_DELETE = 142
     const val NOTIF_MSG_DELETE_RANGE = 140
     const val NOTIF_ATTACH = 136
+    const val NOTIF_INCOMING_CALL = 137
     const val NOTIF_READ = 130
     const val NOTIF_CONFIG = 130
     const val NOTIF_CHAT = 131
 
     // Contacts
     const val LOAD_CONTACTS = 32
+    const val GET_BLOCKED = 36
     const val CONTACTS_PRESENCE = 35
     const val LOAD_PARTICIPANTS = 39
     const val LOOKUP_PHONE = 46
     const val SEARCH_PARTICIPANTS = 59
     const val SEARCH_ALL = 60
     const val LOAD_CONTACT_INFO = 198
+    const val GET_SESSIONS = 96
 
     // Media
     const val GET_ATTACHMENTS = 28
@@ -120,6 +127,10 @@ object Opcodes {
     const val LOAD_URL_PREVIEW = 105
 
     // Folders
+    const val STICKER_SYNC = 26
+    const val STICKER_DATA = 27
+    const val STICKER_OBJECTS = 28
+
     const val FOLDER_SYNC = 272
     const val LOAD_FOLDERS = 273
     const val EDIT_FOLDER = 274
@@ -148,12 +159,14 @@ object Opcodes {
 
     // Calls
     const val GET_CALL_HISTORY = 76
+    const val CALL_HISTORY = 79
     const val GET_CONVERSATION = 85
     const val VIDEO_CHAT_START = 92
     const val VIDEO_CHAT_JOIN = 94
 
     // Misc
     const val LOAD_PARTICIPANTS_39 = 39
+    const val CHAT_OPERATION = 77
     const val MANAGE_MEMBERS = 77
     const val LOAD_COMMENTS = 91
     const val COMMENT_ON_MESSAGE = 161
