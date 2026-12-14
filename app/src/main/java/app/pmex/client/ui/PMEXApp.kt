@@ -1034,7 +1034,7 @@ private fun ConversationScreen(
                 Button(onClick = onStopRecording) { Text("Отправить") }
             } else {
                 IconButton(
-                    onClick = { featureStickerPicker(onOpenStickerPicker) },
+                    onClick = onOpenStickerPicker,
                     enabled = state.authenticated && !state.loading
                 ) {
                     Text("☺", style = MaterialTheme.typography.titleLarge)
