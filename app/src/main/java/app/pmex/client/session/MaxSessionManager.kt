@@ -133,6 +133,8 @@ data class PmexUiState(
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
     val searchResults: List<PmexMessage> = emptyList(),
+    val mediaMessages: List<PmexMessage> = emptyList(),
+    val mediaLoading: Boolean = false,
     val viewerId: Long = 0L
 )
 
@@ -752,6 +754,56 @@ class MaxSessionManager(context: Context) {
             merged[key] = message
         }
         return merged.values.sortedBy { it.time }
+    }
+
+    fun loadChatMedia(attachTypes: List<String> = listOf("PHOTO", "VIDEO", "FILE", "AUDIO", "SHARE")) {
+        val chatId = activeChatId ?: return
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        val anchorId = _state.value.messages.lastOrNull { it.id > 0L }?.id?.toString().orEmpty()
+        if (anchorId.isBlank()) {
+            setError("Сначала загрузите сообщения чата.")
+            return
+        }
+        val safeTypes = attachTypes.distinct().filter {
+            it in setOf("PHOTO", "VIDEO", "FILE", "AUDIO", "SHARE")
+        }
+        if (safeTypes.isEmpty()) return
+        _state.value = _state.value.copy(mediaLoading = true, mediaMessages = emptyList(), error = null)
+        scope.launch {
+            val pages = safeTypes.map { type ->
+                async {
+                    val frame = client.request(
+                        Opcodes.GET_MEDIA,
+                        mapOf(
+                            "chatId" to MsgPack.BigInt(chatId),
+                            "messageId" to anchorId,
+                            "attachTypes" to listOf(type),
+                            "forward" to 25,
+                            "backward" to 25
+                        ),
+                        timeoutMs = 15000
+                    )
+                    val payload = frame?.payload ?: return@async emptyList<PmexMessage>()
+                    val rawMessages = payload["messages"] as? List<*> ?: return@async emptyList<PmexMessage>()
+                    rawMessages.mapNotNull { item ->
+                        parseMessage(item as? Map<*, *> ?: return@mapNotNull null, chatId)
+                    }
+                }
+            }.awaitAll().flatten()
+            val merged = mergeMessages(emptyList(), pages)
+            _state.value = _state.value.copy(
+                mediaMessages = merged,
+                mediaLoading = false,
+                error = null
+            )
+        }
+    }
+
+    fun clearChatMedia() {
+        _state.value = _state.value.copy(mediaMessages = emptyList(), mediaLoading = false)
     }
 
     fun searchMessages(query: String) {
