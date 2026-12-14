@@ -1,6 +1,8 @@
 package app.pmex.client.ui
 
 import android.Manifest
+import android.media.AudioAttributes
+import android.media.MediaPlayer
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -33,6 +35,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.window.Dialog
@@ -54,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -271,6 +275,7 @@ fun PMEXApp(
                 onSearch = session::searchMessages,
                 onClearSearch = session::clearMessageSearch,
                 onAttach = session::sendFile,
+                onResolveAttachment = session::resolveAttachment,
                 onStartRecording = session::startVoiceRecording,
                 onStopRecording = session::stopVoiceRecordingAndSend,
                 onCancelRecording = session::cancelVoiceRecording,
@@ -993,6 +998,7 @@ private fun ConversationScreen(
     onSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
     onAttach: (Uri) -> Unit,
+    onResolveAttachment: (PmexMessage, PmexAttachment) -> Unit,
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
     onCancelRecording: () -> Unit,
@@ -1087,7 +1093,8 @@ private fun ConversationScreen(
                         onEdit = onEdit,
                         onReact = { emoji -> onReact(message, emoji) },
                         onDelete = { onDelete(message) },
-                        onForward = { targetChatId -> onForward(message, targetChatId) }
+                        onForward = { targetChatId -> onForward(message, targetChatId) },
+                        onResolveAttachment = { attachment -> onResolveAttachment(message, attachment) }
                     )
                 }
             }
@@ -1168,7 +1175,8 @@ private fun MessageBubble(
     onEdit: (PmexMessage) -> Unit,
     onReact: (String) -> Unit,
     onDelete: () -> Unit,
-    onForward: (Long) -> Unit
+    onForward: (Long) -> Unit,
+    onResolveAttachment: (PmexAttachment) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
@@ -1225,13 +1233,27 @@ private fun MessageBubble(
                             contentScale = ContentScale.Crop
                         )
                     }
+                    isImage -> {
+                        TextButton(onClick = { onResolveAttachment(attachment) }) {
+                            Text("Загрузить изображение")
+                        }
+                    }
+                    type == "STICKER" && url != null -> {
+                        AsyncImage(
+                            model = url,
+                            contentDescription = "Стикер",
+                            modifier = Modifier.size(150.dp).clickable { previewUrl = url },
+                            contentScale = ContentScale.Fit
+                        )
+                    }
                     isVideo -> {
                         Column(
                             Modifier.fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
                                 .clickable {
-                                    url?.let { runCatching { uriHandler.openUri(it) } }
+                                    if (url != null) runCatching { uriHandler.openUri(url) }
+                                    else onResolveAttachment(attachment)
                                 }
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1250,27 +1272,10 @@ private fun MessageBubble(
                         }
                     }
                     type == "AUDIO" || type == "VOICE" -> {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
-                                .clickable {
-                                    url?.let { runCatching { uriHandler.openUri(it) } }
-                                }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("▶", style = MaterialTheme.typography.titleLarge)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Аудиосообщение", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    formatCallDuration(attachment.durationMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                        AudioAttachmentPlayer(
+                            attachment = attachment,
+                            onResolve = { onResolveAttachment(attachment) }
+                        )
                     }
                     type == "CALL" -> {
                         Text(
@@ -1284,7 +1289,8 @@ private fun MessageBubble(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
                                 .clickable {
-                                    url?.let { runCatching { uriHandler.openUri(it) } }
+                                    if (url != null) runCatching { uriHandler.openUri(url) }
+                                    else onResolveAttachment(attachment)
                                 }
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1434,6 +1440,94 @@ private fun formatAttachmentSize(size: Long): String = when {
     size >= 1024L * 1024L -> "${"%.1f".format(size / (1024.0 * 1024.0))} МБ"
     size >= 1024L -> "${(size / 1024L)} КБ"
     else -> "$size Б"
+}
+
+@Composable
+private fun AudioAttachmentPlayer(
+    attachment: PmexAttachment,
+    onResolve: () -> Unit
+) {
+    val context = LocalContext.current
+    val url = attachment.url
+    var prepared by remember(url) { mutableStateOf(false) }
+    var playing by remember(url) { mutableStateOf(false) }
+    var playerError by remember(url) { mutableStateOf<String?>(null) }
+    val player = remember(url) { MediaPlayer() }
+
+    DisposableEffect(player, url) {
+        player.setOnPreparedListener {
+            prepared = true
+            playerError = null
+            it.start()
+            playing = true
+        }
+        player.setOnCompletionListener {
+            playing = false
+            runCatching { it.seekTo(0) }
+        }
+        player.setOnErrorListener { _, _, _ ->
+            playing = false
+            playerError = "Не удалось воспроизвести аудио."
+            true
+        }
+        onDispose {
+            runCatching { player.reset() }
+            runCatching { player.release() }
+        }
+    }
+
+    Card(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = {
+                    if (url == null) {
+                        onResolve()
+                    } else if (playing) {
+                        runCatching { player.pause() }
+                        playing = false
+                    } else if (prepared) {
+                        runCatching { player.start() }
+                        playing = true
+                    } else {
+                        runCatching {
+                            player.setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
+                            player.setDataSource(url)
+                            player.prepareAsync()
+                        }.onFailure {
+                            playerError = it.message ?: "Не удалось открыть аудио."
+                        }
+                    }
+                }
+            ) {
+                Text(
+                    when {
+                        url == null -> "Загрузить"
+                        playing -> "Пауза"
+                        prepared -> "Продолжить"
+                        else -> "Слушать"
+                    }
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Аудиосообщение", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    formatCallDuration(attachment.durationMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                playerError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+    }
 }
 
 @Composable
