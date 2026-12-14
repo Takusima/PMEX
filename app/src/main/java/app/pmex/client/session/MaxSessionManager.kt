@@ -164,7 +164,7 @@ class MaxSessionManager(context: Context) {
     private var foldersRequestSeq: Int? = null
     private var pendingPacketTestSeq: Int? = null
     private var packetTestStartedAt: Long = 0L
-    private var privacyModeEnabled = false
+    private var privacyModeEnabled = true
 
     fun setPrivacyMode(enabled: Boolean) {
         if (privacyModeEnabled == enabled) return

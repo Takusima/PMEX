@@ -28,7 +28,7 @@ class PrivacySettingsRepository(context: Context) {
             if (error is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
             else throw error
         }
-        .map { preferences -> preferences[MINIMIZE_DEVICE_INFO] ?: false }
+        .map { preferences -> preferences[MINIMIZE_DEVICE_INFO] ?: true }
 
     suspend fun setBlockScreenshots(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[BLOCK_SCREENSHOTS] = enabled }
