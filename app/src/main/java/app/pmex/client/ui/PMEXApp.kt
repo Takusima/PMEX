@@ -464,7 +464,9 @@ private fun ChatListScreen(
     state: PmexUiState,
     onOpenChat: (PmexChat) -> Unit,
     onRefresh: () -> Unit,
-    onReconnect: () -> Unit
+    onReconnect: () -> Unit,
+    onOpenFolders: () -> Unit,
+    onNewMessage: () -> Unit
 ) {
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -482,6 +484,8 @@ private fun ChatListScreen(
         ) {
             Text("Ваши чаты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
+            TextButton(onClick = onNewMessage) { Text("＋") }
+            TextButton(onClick = onOpenFolders) { Text("Папки") }
             TextButton(onClick = onRefresh) { Text("Обновить") }
             TextButton(onClick = { searchExpanded = !searchExpanded }) {
                 Text(if (searchExpanded) "Скрыть поиск" else "Поиск")
