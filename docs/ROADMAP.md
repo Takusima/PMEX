@@ -17,6 +17,13 @@
 - [ ] Test Android Keystore on API 26+ devices.
 - [ ] Independent security and APK review.
 
+## 0.3.2 — auth/UI correction
+- [x] Correct SMS request and code-verification opcodes for the documented WebSocket flow.
+- [x] Parse LOGIN and REGISTER token branches.
+- [x] Add registration fields required by the current protocol documentation.
+- [x] Add MAX-like navigation, blue system theme and protection card in Settings.
+- [ ] Verify actual SMS delivery and first account registration on a physical Android device; CAPTCHA may still be required by the server.
+
 ## Next
 - [ ] Reactions and read receipts.
 - [ ] Encrypted local cache with key rotation and explicit expiry settings.

@@ -27,6 +27,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -54,6 +56,13 @@ import app.pmex.client.session.PmexMessage
 import app.pmex.client.session.PmexScreen
 import app.pmex.client.session.PmexUiState
 
+private enum class MainTab(val label: String, val marker: String) {
+    CONTACTS("Контакты", "●"),
+    CALLS("Звонки", "☎"),
+    CHATS("Чаты", "▣"),
+    SETTINGS("Настройки", "⚙")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PMEXApp(
@@ -62,7 +71,8 @@ fun PMEXApp(
     onBlockScreenshotsChange: (Boolean) -> Unit
 ) {
     val state by session.state.collectAsStateWithLifecycle()
-    var showPrivacy by rememberSaveable { mutableStateOf(false) }
+    var showProtection by rememberSaveable { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf(MainTab.CHATS) }
     var phone by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
     var firstName by rememberSaveable { mutableStateOf("") }
@@ -72,52 +82,52 @@ fun PMEXApp(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            if (state.authenticated || state.screen == PmexScreen.CONVERSATION || showProtection) {
+                TopAppBar(
+                    title = {
                         Text(
                             text = when {
-                                showPrivacy -> "Приватность"
+                                showProtection -> "Защита"
                                 state.screen == PmexScreen.CONVERSATION -> state.activeChat?.title ?: "Чат"
-                                else -> "PMEX"
+                                selectedTab == MainTab.CONTACTS -> "Контакты"
+                                selectedTab == MainTab.CALLS -> "Звонки"
+                                selectedTab == MainTab.SETTINGS -> "Настройки"
+                                else -> "Чаты"
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (!showPrivacy && state.screen != PmexScreen.PHONE &&
-                            state.screen != PmexScreen.CODE && state.screen != PmexScreen.REGISTER &&
-                            state.screen != PmexScreen.PASSWORD
-                        ) {
-                            Text(
-                                text = state.status,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    },
+                    navigationIcon = {
+                        if (showProtection || state.screen == PmexScreen.CONVERSATION) {
+                            IconButton(onClick = {
+                                if (showProtection) showProtection = false else session.backToChats()
+                            }) {
+                                Text("‹", style = MaterialTheme.typography.headlineMedium)
+                            }
                         }
                     }
-                },
-                navigationIcon = {
-                    if (showPrivacy || state.screen == PmexScreen.CONVERSATION) {
-                        IconButton(onClick = {
-                            if (showPrivacy) showPrivacy = false else session.backToChats()
-                        }) {
-                            Text("←", style = MaterialTheme.typography.titleLarge)
-                        }
-                    }
-                },
-                actions = {
-                    if (!showPrivacy) {
-                        TextButton(onClick = { showPrivacy = true }) { Text("Защита") }
-                    }
-                    if (state.authenticated && !showPrivacy) {
-                        TextButton(onClick = session::logout) { Text("Выйти") }
+                )
+            }
+        },
+        bottomBar = {
+            if (state.authenticated && state.screen != PmexScreen.CONVERSATION && !showProtection) {
+                NavigationBar {
+                    MainTab.values().forEach { tab ->
+                        NavigationBarItem(
+                            selected = selectedTab == tab,
+                            onClick = { selectedTab = tab },
+                            icon = { Text(tab.marker, style = MaterialTheme.typography.titleMedium) },
+                            label = { Text(tab.label) },
+                            alwaysShowLabel = true
+                        )
                     }
                 }
-            )
+            }
         }
     ) { padding ->
         when {
-            showPrivacy -> PrivacyScreen(
+            showProtection -> PrivacyScreen(
                 modifier = Modifier.padding(padding),
                 blockScreenshots = blockScreenshots,
                 onBlockScreenshotsChange = onBlockScreenshotsChange,
@@ -173,6 +183,22 @@ fun PMEXApp(
                 },
                 onRefresh = session::retryConnection
             )
+            selectedTab == MainTab.SETTINGS -> SettingsScreen(
+                modifier = Modifier.padding(padding),
+                viewerId = state.viewerId,
+                onOpenProtection = { showProtection = true },
+                onLogout = session::logout
+            )
+            selectedTab == MainTab.CONTACTS -> EmptyTabScreen(
+                modifier = Modifier.padding(padding),
+                title = "Контакты",
+                description = "Раздел контактов пока не подключён к сетевому модулю PMEX."
+            )
+            selectedTab == MainTab.CALLS -> EmptyTabScreen(
+                modifier = Modifier.padding(padding),
+                title = "Звонки",
+                description = "История звонков пока не поддерживается в этой версии PMEX."
+            )
             else -> ChatListScreen(
                 modifier = Modifier.padding(padding),
                 state = state,
@@ -197,56 +223,62 @@ private fun PhoneScreen(
     onRetry: () -> Unit
 ) {
     Column(
-        modifier = modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()),
+        modifier = modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 32.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.Center
     ) {
-        Text("PMEX", style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(8.dp))
         Text(
-            "Клиент MAX с упором на локальную приватность",
-            style = MaterialTheme.typography.titleMedium,
+            "MAX",
+            style = MaterialTheme.typography.displaySmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(Modifier.height(30.dp))
+        Text(
+            "С каким номером телефона хотите войти?",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "На этот номер придёт код подтверждения.",
+            style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(28.dp))
-        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-            Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text("Вход в MAX", style = MaterialTheme.typography.headlineSmall)
+        Spacer(Modifier.height(26.dp))
+        OutlinedTextField(
+            value = phone,
+            onValueChange = onPhoneChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Номер телефона") },
+            placeholder = { Text("+7 999 123-45-67") },
+            singleLine = true
+        )
+        Spacer(Modifier.height(18.dp))
+        Button(
+            onClick = onRequestCode,
+            enabled = connected && !loading && phone.isNotBlank(),
+            modifier = Modifier.fillMaxWidth().height(52.dp)
+        ) {
+            if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+            else Text("Продолжить")
+        }
+        if (!connected) {
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Введите номер телефона, привязанный к аккаунту MAX.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    status,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
-                    value = phone,
-                    onValueChange = onPhoneChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Номер телефона") },
-                    placeholder = { Text("+7…") },
-                    singleLine = true
-                )
-                Button(
-                    onClick = onRequestCode,
-                    enabled = connected && !loading && phone.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    else Text("Получить код")
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(
-                        if (connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                    ))
-                    Spacer(Modifier.width(8.dp))
-                    Text(status, style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.weight(1f))
-                    if (!connected) TextButton(onClick = onRetry) { Text("Повторить") }
-                }
-                ErrorText(error)
+                TextButton(onClick = onRetry) { Text("Повторить") }
             }
         }
-        Spacer(Modifier.height(16.dp))
+        ErrorText(error)
+        Spacer(Modifier.height(30.dp))
         Text(
-            "PMEX не является официальным приложением MAX. Для работы используется соединение с серверами MAX; локальное шифрование не скрывает данные от самого сервиса.",
+            "PMEX — независимый клиент MAX. Неофициальное приложение.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -392,6 +424,127 @@ private fun ChatListScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    modifier: Modifier,
+    viewerId: Long,
+    onOpenProtection: () -> Unit,
+    onLogout: () -> Unit
+) {
+    Column(
+        modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(58.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("M", color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Мой профиль", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "ID " + viewerId,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Text(
+            "НАСТРОЙКИ",
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenProtection),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(42.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("◆", color = MaterialTheme.colorScheme.onPrimary,
+                        style = MaterialTheme.typography.titleLarge)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        "Защита PMEX",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "Защита экрана, сессии и локальных данных",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Text("›", style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+        }
+
+        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("О приложении", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "PMEX — сторонний клиент MAX. Дополнительные параметры защиты PMEX находятся в отдельном разделе выше.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        TextButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
+            Text("Выйти из аккаунта")
+        }
+    }
+}
+
+@Composable
+private fun EmptyTabScreen(
+    modifier: Modifier,
+    title: String,
+    description: String
+) {
+    Column(
+        modifier = modifier.fillMaxSize().padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            description,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

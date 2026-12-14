@@ -95,7 +95,8 @@ class MaxSessionManager(context: Context) {
     private val _state = MutableStateFlow(PmexUiState())
     val state: StateFlow<PmexUiState> = _state.asStateFlow()
 
-    private var authTrackId: String? = null
+    private var authToken: String? = null
+    private var passwordTrackId: String? = null
     private var pendingPhone: String = ""
     private var activeChatId: Long? = null
 
@@ -194,8 +195,8 @@ class MaxSessionManager(context: Context) {
     }
 
     fun verifyCode(code: String) {
-        val track = authTrackId
-        if (track.isNullOrBlank()) {
+        val token = authToken
+        if (token.isNullOrBlank()) {
             setError("Срок действия запроса истёк. Запросите код ещё раз.")
             return
         }
@@ -205,24 +206,24 @@ class MaxSessionManager(context: Context) {
             return
         }
         _state.value = _state.value.copy(loading = true, error = null)
-        client.verifyCode(track, value)
+        client.verifyCode(token, value)
     }
 
     fun register(firstName: String, lastName: String) {
-        val track = authTrackId
+        val token = authToken
         val first = firstName.trim()
-        if (track.isNullOrBlank() || first.isBlank()) {
+        if (token.isNullOrBlank() || first.isBlank()) {
             setError("Введите имя")
             return
         }
         _state.value = _state.value.copy(loading = true, error = null)
-        client.register(track, first, lastName.trim())
+        client.register(token, first, lastName.trim())
     }
 
     fun submitPassword(password: String) {
-        val track = authTrackId
+        val track = passwordTrackId
         if (track.isNullOrBlank() || password.isBlank()) {
-            setError("Введите пароль аккаунта")
+            setError("Не найден запрос пароля. Вернитесь и запросите код заново.")
             return
         }
         _state.value = _state.value.copy(loading = true, error = null)
@@ -235,14 +236,17 @@ class MaxSessionManager(context: Context) {
         if (frame.cmd == 3) {
             _state.value = _state.value.copy(
                 loading = false,
-                error = "MAX отклонил запрос. Проверьте введённые данные и повторите попытку."
+                error = serverError(
+                    payload,
+                    "MAX отклонил запрос. Проверьте номер и повторите попытку."
+                )
             )
             return
         }
 
         when (frame.opcode) {
-            Opcodes.PHONE_AUTH_REQUEST -> handlePhoneAuthResponse(payload)
-            Opcodes.AUTH_EMAIL_VERIFY -> handleVerifyResponse(payload)
+            Opcodes.AUTH_REQUEST -> handlePhoneAuthResponse(payload)
+            Opcodes.AUTH -> handleVerifyResponse(payload)
             Opcodes.REGISTER, Opcodes.LOGIN_PASSWORD -> handleTokenResponse(payload)
             Opcodes.AUTH_SYNC, Opcodes.LOAD_CHATS, Opcodes.LOAD_MORE_CHATS -> {
                 if (payload.containsKey("profile")) {
@@ -261,9 +265,9 @@ class MaxSessionManager(context: Context) {
     }
 
     private fun handlePhoneAuthResponse(payload: Map<String, Any?>) {
-        val track = payload["trackId"]?.toString()?.takeIf { it.isNotBlank() }
-        if (track != null) {
-            authTrackId = track
+        val token = payload["token"]?.toString()?.takeIf { it.isNotBlank() }
+        if (token != null) {
+            authToken = token
             _state.value = _state.value.copy(
                 screen = PmexScreen.CODE,
                 loading = false,
@@ -272,37 +276,78 @@ class MaxSessionManager(context: Context) {
         } else {
             _state.value = _state.value.copy(
                 loading = false,
-                error = "MAX не подтвердил отправку кода. Проверьте номер и повторите."
+                error = serverError(
+                    payload,
+                    "MAX не выдал токен подтверждения. Код не был подтверждён сервером."
+                )
             )
         }
     }
 
     private fun handleVerifyResponse(payload: Map<String, Any?>) {
-        when (payload["status"]?.toString()) {
-            "ok" -> handleTokenResponse(payload)
-            "register_required" -> {
-                authTrackId = payload["trackId"]?.toString() ?: authTrackId
-                _state.value = _state.value.copy(
-                    screen = PmexScreen.REGISTER,
-                    loading = false,
-                    error = null
-                )
+        val tokenAttrs = payload["tokenAttrs"] as? Map<*, *>
+        val loginToken = (tokenAttrs?.get("LOGIN") as? Map<*, *>)?.get("token")?.toString()
+        if (!loginToken.isNullOrBlank()) {
+            handleTokenResponse(payload + ("token" to loginToken))
+            return
+        }
+
+        val registerToken = (tokenAttrs?.get("REGISTER") as? Map<*, *>)?.get("token")?.toString()
+            ?: payload["registerToken"]?.toString()?.takeIf { it.isNotBlank() }
+        if (!registerToken.isNullOrBlank()) {
+            authToken = registerToken
+            passwordTrackId = null
+            _state.value = _state.value.copy(
+                screen = PmexScreen.REGISTER,
+                loading = false,
+                error = null
+            )
+            return
+        }
+
+        val passwordChallenge = payload["passwordChallenge"]
+        val passwordChallengeMap = passwordChallenge as? Map<*, *>
+        val track = passwordChallengeMap?.get("trackId")?.toString()
+            ?: payload["trackId"]?.toString()
+            ?: passwordChallenge?.toString()?.takeIf {
+                it.isNotBlank() && it != "true" && it != "false"
             }
-            else -> {
-                val needsPassword = payload.containsKey("passwordChallenge") ||
-                    payload["status"]?.toString() == "password_required"
-                _state.value = _state.value.copy(
-                    screen = if (needsPassword) PmexScreen.PASSWORD else _state.value.screen,
-                    loading = false,
-                    error = if (needsPassword) null else "Код не принят. Проверьте его и повторите."
-                )
-            }
+        if (!track.isNullOrBlank()) {
+            passwordTrackId = track
+            _state.value = _state.value.copy(
+                screen = PmexScreen.PASSWORD,
+                loading = false,
+                error = null
+            )
+            return
+        }
+
+        _state.value = _state.value.copy(
+            loading = false,
+            error = serverError(payload, "Код не принят. Проверьте его и повторите.")
+        )
+    }
+
+    private fun serverError(payload: Map<String, Any?>, fallback: String): String {
+        val code = payload["error"]?.toString()?.lowercase().orEmpty()
+        return when (code) {
+            "login.flood", "too.many.requests" ->
+                "Слишком много запросов. Подождите и попробуйте позже."
+            "login.blocked" ->
+                "MAX временно ограничил вход с этого номера. Попробуйте позже."
+            "auth.invalid.code", "verify.code.wrong", "code.invalid" ->
+                "Неверный код подтверждения."
+            "auth.blocked", "error.profile.blocked", "error.profile.suspended" ->
+                "Профиль заблокирован. Восстановление доступно через поддержку MAX."
+            else -> payload["localizedMessage"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: payload["message"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: fallback
         }
     }
 
     private fun handleTokenResponse(payload: Map<String, Any?>) {
-        val token = payload["token"]?.toString()
-            ?: ((payload["tokenAttrs"] as? Map<*, *>)?.get("LOGIN") as? Map<*, *>)?.get("token")?.toString()
+        val token = ((payload["tokenAttrs"] as? Map<*, *>)?.get("LOGIN") as? Map<*, *>)?.get("token")?.toString()
+            ?: payload["token"]?.toString()
         val userId = asLong(payload["uid"])
             .takeIf { it > 0L }
             ?: asLong((payload["profile"] as? Map<*, *>)?.let { (it["contact"] as? Map<*, *>)?.get("id") })
@@ -319,7 +364,8 @@ class MaxSessionManager(context: Context) {
             try {
                 tokenStore.writeToken(token)
                 metadataStore.saveViewerId(userId)
-                authTrackId = null
+                authToken = null
+                passwordTrackId = null
                 client.disconnect()
                 _state.value = _state.value.copy(
                     screen = PmexScreen.CHAT_LIST,
@@ -512,7 +558,8 @@ class MaxSessionManager(context: Context) {
     fun logout() {
         client.disconnect()
         activeChatId = null
-        authTrackId = null
+        authToken = null
+        passwordTrackId = null
         scope.launch {
             try {
                 tokenStore.clear()
@@ -541,7 +588,8 @@ class MaxSessionManager(context: Context) {
     }
 
     fun backToPhone() {
-        authTrackId = null
+        authToken = null
+        passwordTrackId = null
         _state.value = _state.value.copy(screen = PmexScreen.PHONE, loading = false, error = null)
     }
 
