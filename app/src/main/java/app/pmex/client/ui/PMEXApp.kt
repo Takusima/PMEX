@@ -212,6 +212,8 @@ fun PMEXApp(
                 onReact = session::reactToMessage,
                 onDelete = session::deleteMessage,
                 onForward = session::forwardMessage,
+                onSearch = session::searchMessages,
+                onClearSearch = session::clearMessageSearch,
                 onRefresh = session::retryConnection
             )
             selectedTab == MainTab.SETTINGS -> SettingsScreen(
@@ -633,14 +635,51 @@ private fun ConversationScreen(
     onReact: (PmexMessage, String) -> Unit,
     onDelete: (PmexMessage, Boolean) -> Unit,
     onForward: (PmexMessage, Long) -> Unit,
+    onSearch: (String) -> Unit,
+    onClearSearch: () -> Unit,
     onRefresh: () -> Unit
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(state.activeChat?.id, state.messages.size) {
-        if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchSubmitted by rememberSaveable { mutableStateOf(false) }
+    val visibleMessages = if (searchExpanded && searchSubmitted) state.searchResults else state.messages
+    LaunchedEffect(state.activeChat?.id, visibleMessages.size, searchExpanded) {
+        if (visibleMessages.isNotEmpty()) listState.animateScrollToItem(visibleMessages.lastIndex)
     }
 
     Column(modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (searchExpanded) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it; searchSubmitted = false },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Поиск по сообщениям") },
+                    singleLine = true
+                )
+                TextButton(
+                    onClick = {
+                        searchSubmitted = searchQuery.isNotBlank()
+                        onSearch(searchQuery)
+                    },
+                    enabled = searchQuery.isNotBlank()
+                ) { Text("Найти") }
+                TextButton(
+                    onClick = {
+                        searchExpanded = false
+                        searchQuery = ""
+                        searchSubmitted = false
+                        onClearSearch()
+                    }
+                ) { Text("Закрыть") }
+            } else {
+                TextButton(onClick = { searchExpanded = true }) { Text("Поиск по сообщениям") }
+            }
+        }
         if (!state.authenticated) {
             Text(
                 "Соединение восстанавливается. Отправка отключена.",
@@ -649,15 +688,18 @@ private fun ConversationScreen(
             )
         }
         ErrorText(state.error, Modifier.padding(horizontal = 12.dp))
-        if (state.messages.isEmpty() && state.loading) {
+        if (visibleMessages.isEmpty() && state.loading) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else if (state.messages.isEmpty()) {
+        } else if (visibleMessages.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Сообщений пока нет")
-                    TextButton(onClick = onRefresh) { Text("Обновить") }
+                    Text(
+                        if (searchExpanded && searchSubmitted) "Совпадений не найдено"
+                        else "Сообщений пока нет"
+                    )
+                    if (!searchExpanded) TextButton(onClick = onRefresh) { Text("Обновить") }
                 }
             }
         } else {
@@ -666,7 +708,7 @@ private fun ConversationScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(state.messages, key = {
+                items(visibleMessages, key = {
                     if (it.id != 0L) "id:${it.id}" else "cid:${it.cid}"
                 }) { message ->
                     MessageBubble(
