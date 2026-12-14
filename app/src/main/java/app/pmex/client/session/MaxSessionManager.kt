@@ -652,7 +652,6 @@ class MaxSessionManager(context: Context) {
         scope.launch {
             var attachAck: kotlinx.coroutines.Deferred<WsFrame>? = null
             try {
-                val resolver = appContext.contentResolver
                 val name = queryDisplayName(uri).orEmpty().ifBlank { "attachment.bin" }
                     .replace("\\", "_")
                     .replace("/", "_")
@@ -772,7 +771,9 @@ class MaxSessionManager(context: Context) {
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             connection.setRequestProperty("Accept", "*/*")
-            connection.setChunkedStreamingMode(64 * 1024)
+            connection.setFixedLengthStreamingMode(
+                prefix.size.toLong() + size + suffix.size.toLong()
+            )
             connection.outputStream.use { output ->
                 output.write(prefix)
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
