@@ -1334,7 +1334,7 @@ private fun NetworkAuditEventCard(event: NetworkAuditEntry) {
                 fontWeight = FontWeight.Medium
             )
             Text(
-                "${formatAuditBytes(event.byteCount)} · ${event.outcome}${event.responseCode?.let { " · HTTP $it" } ?: ""}",
+                "${if (event.transport == "WSS") "Кадр" else "Тело POST"}: ${formatAuditBytes(event.byteCount)} · ${event.outcome}${event.responseCode?.let { " · HTTP $it" } ?: ""}",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
             )
