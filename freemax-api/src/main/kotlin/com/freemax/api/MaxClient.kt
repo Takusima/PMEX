@@ -174,31 +174,18 @@ class MaxClient(
     }
 
     /**
-     * Send phone auth request (opcode 224) — new auth flow.
-     * Returns trackId when server responds.
+     * Request an SMS code using MAX's WebSocket flow (opcode 17).
+     * The response contains a temporary token, not a trackId.
+     * CAPTCHA (opcode 224) is a separate optional challenge.
      */
-    fun requestCode(phone: String, language: String = "ru"): Int {
-        val seq = nextSeq()
-        val payload = mapOf(
-            "source" to "auth",
-            "identifier" to phone
-        )
-        webSocket.sendRequest(seq, Opcodes.PHONE_AUTH_REQUEST, payload)
-        return seq
-    }
+    fun requestCode(phone: String, language: String = "ru"): Int =
+        requestCodeLegacy(phone, language)
 
     /**
-     * Send verify code (opcode 110) — verify the SMS code.
+     * Verify the SMS code using the temporary token from AUTH_REQUEST (opcode 18).
      */
-    fun verifyCode(trackId: String, code: String): Int {
-        val seq = nextSeq()
-        val payload = mapOf(
-            "trackId" to trackId,
-            "verifyCode" to code
-        )
-        webSocket.sendRequest(seq, Opcodes.AUTH_EMAIL_VERIFY, payload)
-        return seq
-    }
+    fun verifyCode(authToken: String, code: String): Int =
+        verifyCodeLegacy(authToken, code)
 
     /**
      * Legacy auth request (opcode 17) — old flow.
@@ -207,7 +194,7 @@ class MaxClient(
         val seq = nextSeq()
         val payload = mapOf(
             "phone" to phone,
-            "type" to 0,
+            "type" to "START_AUTH",
             "language" to language
         )
         webSocket.sendRequest(seq, Opcodes.AUTH_REQUEST, payload)
@@ -234,7 +221,9 @@ class MaxClient(
             "token" to token,
             "tokenType" to "REGISTER",
             "firstName" to firstName,
-            "lastName" to lastName
+            "lastName" to lastName,
+            "photoId" to 2981369L,
+            "avatarType" to "PRESET_AVATAR"
         )
         webSocket.sendRequest(seq, Opcodes.REGISTER, payload)
         return seq

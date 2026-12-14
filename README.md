@@ -2,6 +2,12 @@
 
 PMEX — Android-клиент MAX на Kotlin. Главные приоритеты: минимизация собственной телеметрии, минимальные разрешения и защита локальных секретов.
 
+## 0.3.2 — обновление авторизации и интерфейса
+
+- SMS flow uses CAPTCHA_REQUEST (224, when required) separately from VERIFICATION_REQUEST (17) and CODE_ENTER (18).
+- Registration handles the REGISTER token returned for a number without an existing MAX profile.
+- MAX-style blue system theme, bottom navigation and a dedicated PMEX protection card in Settings.
+
 ## 0.3.1 — функциональный текстовый MVP
 
 - Вход по номеру телефона и коду; дополнительные шаги регистрации/пароля, если их требует MAX.
