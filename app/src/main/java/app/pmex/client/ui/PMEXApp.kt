@@ -325,7 +325,8 @@ fun PMEXApp(
                 onRefresh = session::refreshChats,
                 onReconnect = session::retryConnection,
                 onOpenFolders = { featurePage = MaxFeaturePage.FOLDERS },
-                onNewMessage = { featurePage = MaxFeaturePage.START_CONVERSATION }
+                onNewMessage = { featurePage = MaxFeaturePage.START_CONVERSATION },
+                onOperateChat = session::operateChat
             )
         }
     }
@@ -581,7 +582,8 @@ private fun ChatListScreen(
     onRefresh: () -> Unit,
     onReconnect: () -> Unit,
     onOpenFolders: () -> Unit,
-    onNewMessage: () -> Unit
+    onNewMessage: () -> Unit,
+    onOperateChat: (PmexChat, String) -> Unit
 ) {
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -651,7 +653,13 @@ private fun ChatListScreen(
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
                 items(visibleChats, key = { it.id }) { chat ->
-                    ChatRow(chat = chat, onClick = { onOpenChat(chat) })
+                    ChatRow(
+                        chat = chat,
+                        onClick = { onOpenChat(chat) },
+                        onOperation = { operation -> onOperateChat(chat, operation) },
+                        pinned = chat.id in state.pinnedChatIds,
+                        muted = chat.id in state.mutedChatIds
+                    )
                 }
             }
         }
@@ -943,13 +951,22 @@ private fun EmptyTabScreen(
 }
 
 @Composable
-private fun ChatRow(chat: PmexChat, onClick: () -> Unit) {
+private fun ChatRow(
+    chat: PmexChat,
+    onClick: () -> Unit,
+    onOperation: (String) -> Unit,
+    pinned: Boolean,
+    muted: Boolean
+) {
+    var menuExpanded by remember(chat.id) { mutableStateOf(false) }
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.size(50.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+            modifier = Modifier.size(50.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer)
+                .clickable(onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -959,8 +976,21 @@ private fun ChatRow(chat: PmexChat, onClick: () -> Unit) {
             )
         }
         Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(chat.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column(
+            Modifier.weight(1f).clickable(onClick = onClick),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    chat.title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (pinned) Text("⌖", color = MaterialTheme.colorScheme.primary)
+                if (muted) Text("◖", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Text(
                 chat.preview.ifBlank { "Нет сообщений" },
                 style = MaterialTheme.typography.bodyMedium,
@@ -976,6 +1006,33 @@ private fun ChatRow(chat: PmexChat, onClick: () -> Unit) {
             ) {
                 Text(chat.unreadCount.coerceAtMost(99).toString(), color = MaterialTheme.colorScheme.onPrimary,
                     style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Box {
+            IconButton(onClick = { menuExpanded = true }) { Text("⋮") }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                if (!pinned) {
+                    DropdownMenuItem(
+                        text = { Text("Закрепить") },
+                        onClick = { menuExpanded = false; onOperation("pin") }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Архивировать") },
+                    onClick = { menuExpanded = false; onOperation("archive") }
+                )
+                if (!muted) {
+                    DropdownMenuItem(
+                        text = { Text("Отключить уведомления") },
+                        onClick = { menuExpanded = false; onOperation("mute") }
+                    )
+                }
+                if (chat.unreadCount > 0) {
+                    DropdownMenuItem(
+                        text = { Text("Отметить прочитанным") },
+                        onClick = { menuExpanded = false; onOperation("read") }
+                    )
+                }
             }
         }
     }
