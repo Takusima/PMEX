@@ -9,7 +9,7 @@ junit = "4.13.2"
 androidxJunit = "1.3.0"
 testCore = "1.7.0"
 testRunner = "1.7.0"
-okhttp = "4.12.0"
+okhttp = "5.5.1"
 coroutines = "1.10.2"
 
 [libraries]
