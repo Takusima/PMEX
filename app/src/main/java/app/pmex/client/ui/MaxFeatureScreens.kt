@@ -12,6 +12,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.pmex.client.session.PmexUiState
+import coil.compose.AsyncImage
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import java.text.DateFormat
+import java.util.Date
 
 enum class MaxFeaturePage(val title: String) {
     PROFILE("Профиль"), PROFILE_EDIT("Редактировать профиль"), DIGITAL_ID("Цифровой ID"),
@@ -35,6 +40,7 @@ fun MaxFeatureScreen(
     onSaveProfile: (String, String) -> Unit,
     onRefreshFolders: () -> Unit,
     onLoadMembers: () -> Unit,
+    onLoadMedia: () -> Unit,
     onLogout: () -> Unit
 ) {
     when (page) {
@@ -45,6 +51,7 @@ fun MaxFeatureScreen(
         MaxFeaturePage.FOLDERS -> FoldersPage(state, onRefreshFolders)
         MaxFeaturePage.CHAT_PROFILE -> ChatProfilePage(state, onNavigate, onLoadMembers)
         MaxFeaturePage.CHAT_MEMBERS, MaxFeaturePage.CHAT_ADMINS -> MembersPage(state, page)
+        MaxFeaturePage.MEDIA -> MediaGalleryPage(state, onLoadMedia)
         else -> SettingsDetailPage(page)
     }
 }
@@ -195,6 +202,65 @@ private fun ChatProfilePage(state: PmexUiState, onNavigate: (MaxFeaturePage) -> 
         MenuRow("Уведомления", page = MaxFeaturePage.CHAT_NOTIFICATIONS, onNavigate = onNavigate)
         MenuRow("Медиа", page = MaxFeaturePage.MEDIA, onNavigate = onNavigate)
         MenuRow("Ссылки и файлы", page = MaxFeaturePage.LINKS, onNavigate = onNavigate)
+    }
+}
+
+@Composable
+private fun MediaGalleryPage(state: PmexUiState, onLoad: () -> Unit) {
+    val items = state.mediaMessages.flatMap { message ->
+        message.attachments.map { attachment -> message to attachment }
+    }
+    Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Медиафайлы", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = onLoad, enabled = !state.mediaLoading) { Text("Обновить") }
+        }
+        when {
+            state.mediaLoading -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            items.isEmpty() -> Text("В этом чате не найдены медиафайлы или сервер не вернул результаты.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(items, key = { (message, attachment) -> "${message.id}:${attachment.type}:${attachment.mediaId}" }) { (message, attachment) ->
+                    val kind = attachment.type.uppercase()
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            if ((kind == "PHOTO" || kind == "IMAGE") && attachment.url != null) {
+                                AsyncImage(
+                                    model = attachment.url,
+                                    contentDescription = attachment.name ?: "Фото",
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 230.dp),
+                                    contentScale = ContentScale.Crop
+                                )
+                            } else {
+                                Text(
+                                    when (kind) {
+                                        "VIDEO" -> "▶ Видео"
+                                        "AUDIO" -> "♫ Аудиосообщение"
+                                        "FILE" -> "📎 Файл"
+                                        "SHARE" -> "↗ Ссылка"
+                                        else -> kind
+                                    },
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                            Text(
+                                attachment.name ?: message.text.ifBlank { "Вложение" },
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(message.time)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
