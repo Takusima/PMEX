@@ -1,7 +1,8 @@
 <resources>
     <style name="Theme.PMEX" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#6750A4</item>
+        <item name="android:colorAccent">#2485E8</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#F4F5F7</item>
     </style>
 </resources>

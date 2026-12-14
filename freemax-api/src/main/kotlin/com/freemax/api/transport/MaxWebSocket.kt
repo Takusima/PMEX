@@ -14,7 +14,8 @@ import java.util.concurrent.TimeUnit
 
 class MaxWebSocket(
     private val scope: CoroutineScope,
-    private val onConnected: (() -> Unit)? = null
+    private val onConnected: (() -> Unit)? = null,
+    private val userAgent: String = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
 ) {
     companion object {
         private const val TAG = "MaxWS"
@@ -46,10 +47,17 @@ class MaxWebSocket(
         .pingInterval(PING_INTERVAL_MS, TimeUnit.MILLISECONDS)
         .build()
 
-    private val request = Request.Builder()
+    @Volatile private var activeUserAgent: String = userAgent
+
+    private fun buildRequest(): Request = Request.Builder()
         .url(WS_URL)
-        .header("Origin", "https://api.oneme.ru")
+        .header("Origin", "https://web.max.ru")
+        .header("User-Agent", activeUserAgent)
         .build()
+
+    fun setUserAgent(value: String) {
+        activeUserAgent = value
+    }
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
@@ -165,7 +173,7 @@ class MaxWebSocket(
         }
         _state.value = ConnectionState.Connecting
         log("Connecting to $WS_URL")
-        webSocket = client.newWebSocket(request, listener)
+        webSocket = client.newWebSocket(buildRequest(), listener)
     }
 
     /** Принудительный реконнект: сбрасывает backoff и пересоздаёт сокет. */

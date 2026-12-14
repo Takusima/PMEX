@@ -11,6 +11,7 @@ import app.pmex.client.storage.preferences.PrivacySettingsRepository
 import app.pmex.client.ui.PMEXApp
 import app.pmex.client.ui.theme.PMEXTheme
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     private val privacySettings by lazy(LazyThreadSafetyMode.NONE) {
@@ -20,10 +21,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val session = (application as PMEXApplication).session
+        lifecycleScope.launch {
+            val minimizeDeviceInfo = runCatching {
+                privacySettings.minimizeDeviceInfo.first()
+            }.getOrDefault(false)
+            session.start(minimizeDeviceInfo)
+        }
 
         setContent {
             val blockScreenshots = privacySettings.blockScreenshots
                 .collectAsStateWithLifecycle(initialValue = true)
+            val minimizeDeviceInfo = privacySettings.minimizeDeviceInfo
+                .collectAsStateWithLifecycle(initialValue = false)
 
             SideEffect {
                 if (blockScreenshots.value) {
@@ -42,6 +51,13 @@ class MainActivity : ComponentActivity() {
                     blockScreenshots = blockScreenshots.value,
                     onBlockScreenshotsChange = { enabled ->
                         lifecycleScope.launch { privacySettings.setBlockScreenshots(enabled) }
+                    },
+                    minimizeDeviceInfo = minimizeDeviceInfo.value,
+                    onMinimizeDeviceInfoChange = { enabled ->
+                        lifecycleScope.launch {
+                            privacySettings.setMinimizeDeviceInfo(enabled)
+                            session.setPrivacyMode(enabled)
+                        }
                     }
                 )
             }

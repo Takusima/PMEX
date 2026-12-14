@@ -24,6 +24,12 @@
 - [x] Add MAX-like navigation, blue system theme and protection card in Settings.
 - [ ] Verify actual SMS delivery and first account registration on a physical Android device; CAPTCHA may still be required by the server.
 
+## 0.3.3 — interactive CAPTCHA
+- [x] Request CAPTCHA session after MAX rejects AUTH_REQUEST.
+- [x] Render official VK ID CAPTCHA widget and return the user-completed token.
+- [x] Retry AUTH_REQUEST with captchaToken; do not persist or log CAPTCHA tokens.
+- [ ] Verify CAPTCHA completion and SMS delivery on a physical Android device.
+
 ## Next
 - [ ] Reactions and read receipts.
 - [ ] Encrypted local cache with key rotation and explicit expiry settings.

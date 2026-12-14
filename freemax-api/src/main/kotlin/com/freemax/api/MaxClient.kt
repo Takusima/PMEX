@@ -20,13 +20,22 @@ class MaxClient(
 ) {
     companion object {
         private const val TAG = "MaxClient"
+        private const val GENERIC_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
     }
 
-    private val webSocket = MaxWebSocket(scope) { onConnected() }
+    private val webSocket = MaxWebSocket(scope, { onConnected() }, browserUserAgent)
     private var seqCounter = 0
     private var loggedIn = false
     private var savedAuth: Map<String, Any?>? = null
     private var awaitingLoginConfig = false
+    @Volatile private var privacyModeEnabled = false
+
+    /** Mask optional device fingerprint fields sent during LOGIN. */
+    fun setPrivacyMode(enabled: Boolean) {
+        privacyModeEnabled = enabled
+        webSocket.setUserAgent(if (enabled) GENERIC_USER_AGENT else browserUserAgent)
+    }
 
     val state: StateFlow<ConnectionState> = webSocket.state
     val frames: SharedFlow<WsFrame> = webSocket.frames
@@ -99,21 +108,24 @@ class MaxClient(
         return -1
     }
 
-    private fun userAgentPayload(): Map<String, Any?> = mapOf(
-        "userAgent" to mapOf(
-            "deviceType" to "WEB",
-            "locale" to locale,
-            "deviceLocale" to locale,
-            "osVersion" to osVersion,
-            "deviceName" to deviceName,
-            "headerUserAgent" to browserUserAgent,
-            "isPwa" to false,
-            "appVersion" to "26.9.1",
-            "screen" to screen,
-            "timezone" to timezone
-        ),
-        "deviceId" to stableDeviceId
-    )
+    private fun userAgentPayload(): Map<String, Any?> {
+        val minimal = privacyModeEnabled
+        return mapOf(
+            "userAgent" to mapOf(
+                "deviceType" to "WEB",
+                "locale" to if (minimal) "ru" else locale,
+                "deviceLocale" to if (minimal) "ru" else locale,
+                "osVersion" to if (minimal) "Android" else osVersion,
+                "deviceName" to if (minimal) "Android device" else deviceName,
+                "headerUserAgent" to if (minimal) GENERIC_USER_AGENT else browserUserAgent,
+                "isPwa" to false,
+                "appVersion" to "26.9.1",
+                "screen" to if (minimal) "unknown" else screen,
+                "timezone" to if (minimal) "UTC" else timezone
+            ),
+            "deviceId" to stableDeviceId
+        )
+    }
 
     private fun onConnected() {
         // Web client sends LOGIN anonymously first, even with savedAuth
@@ -178,8 +190,18 @@ class MaxClient(
      * The response contains a temporary token, not a trackId.
      * CAPTCHA (opcode 224) is a separate optional challenge.
      */
-    fun requestCode(phone: String, language: String = "ru"): Int =
-        requestCodeLegacy(phone, language)
+    fun requestCode(phone: String, language: String = "ru", captchaToken: String? = null): Int =
+        requestCodeLegacy(phone, language, captchaToken)
+
+    fun requestCaptcha(phone: String): Int {
+        val seq = nextSeq()
+        val sent = webSocket.sendRequest(
+            seq,
+            Opcodes.PHONE_AUTH_REQUEST,
+            mapOf("source" to "auth", "identifier" to phone)
+        )
+        return if (sent) seq else -1
+    }
 
     /**
      * Verify the SMS code using the temporary token from AUTH_REQUEST (opcode 18).
@@ -190,15 +212,16 @@ class MaxClient(
     /**
      * Legacy auth request (opcode 17) — old flow.
      */
-    fun requestCodeLegacy(phone: String, language: String = "ru"): Int {
+    fun requestCodeLegacy(phone: String, language: String = "ru", captchaToken: String? = null): Int {
         val seq = nextSeq()
-        val payload = mapOf(
+        val payload = mutableMapOf<String, Any?>(
             "phone" to phone,
             "type" to "START_AUTH",
             "language" to language
         )
-        webSocket.sendRequest(seq, Opcodes.AUTH_REQUEST, payload)
-        return seq
+        if (!captchaToken.isNullOrBlank()) payload["captchaToken"] = captchaToken
+        val sent = webSocket.sendRequest(seq, Opcodes.AUTH_REQUEST, payload)
+        return if (sent) seq else -1
     }
 
     /**
@@ -335,6 +358,35 @@ class MaxClient(
     fun loadContacts(contactIds: List<Long>): Int {
         val seq = nextSeq()
         webSocket.sendRequest(seq, Opcodes.LOAD_CONTACTS, mapOf("contactIds" to contactIds))
+        return seq
+    }
+
+    /** Read the current user's chat-folder definitions and their server-defined order. */
+    fun loadFolders(chatId: Long = 0L, folderSync: Long = 0L): Int {
+        val seq = nextSeq()
+        webSocket.sendRequest(
+            seq,
+            Opcodes.LOAD_FOLDERS,
+            mapOf(
+                "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
+                "folderSync" to com.freemax.api.protocol.MsgPack.BigInt(folderSync)
+            )
+        )
+        return seq
+    }
+
+    /** Read call history for one dialog. MAX has no documented global call-history query. */
+    fun loadCallHistory(chatId: Long, count: Int = 10, marker: Long? = null): Int {
+        val seq = nextSeq()
+        val payload = mutableMapOf<String, Any?>(
+            "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
+            "count" to count.coerceIn(1, 50)
+        )
+        if (marker != null && marker > 0L) {
+            payload["marker"] = com.freemax.api.protocol.MsgPack.BigInt(marker)
+            payload["direction"] = "backward"
+        }
+        webSocket.sendRequest(seq, Opcodes.GET_CALL_HISTORY, payload)
         return seq
     }
 

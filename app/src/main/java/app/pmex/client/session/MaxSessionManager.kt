@@ -2,6 +2,7 @@ package app.pmex.client.session
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.util.Base64
 import android.webkit.WebSettings
 import com.freemax.api.MaxClient
@@ -19,13 +20,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 
 enum class PmexScreen {
-    PHONE, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
+    PHONE, CAPTCHA, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
+}
+
+enum class PacketTestStatus {
+    IDLE, RUNNING, SUCCESS, FAILED
 }
 
 data class PmexChat(
@@ -33,7 +39,48 @@ data class PmexChat(
     val title: String,
     val preview: String,
     val lastEventTime: Long,
-    val unreadCount: Int
+    val unreadCount: Int,
+    val type: String = "CHAT",
+    val peerId: Long = 0L
+) {
+    val isDialog: Boolean get() = type == "DIALOG"
+    val isGroup: Boolean get() = type == "CHAT"
+    val isChannel: Boolean get() = type == "CHANNEL"
+}
+
+data class PmexContact(
+    val id: Long,
+    val name: String,
+    val about: String = ""
+)
+
+data class PmexFolder(
+    val id: String,
+    val title: String,
+    val filters: List<Int> = emptyList(),
+    val includeChatIds: Set<Long> = emptySet(),
+    val sourceId: Long = 1L
+) {
+    /** Unknown MAX filter types are intentionally not guessed. */
+    fun contains(chat: PmexChat): Boolean = when {
+        filters.isEmpty() -> true
+        filters == listOf(0) -> chat.unreadCount > 0
+        filters == listOf(2) -> chat.isChannel
+        filters == listOf(13) -> chat.id in includeChatIds
+        includeChatIds.isNotEmpty() -> chat.id in includeChatIds
+        else -> false
+    }
+}
+
+data class PmexCall(
+    val id: String,
+    val chatId: Long,
+    val title: String,
+    val time: Long,
+    val durationMs: Long,
+    val video: Boolean,
+    val incoming: Boolean,
+    val missed: Boolean
 )
 
 data class PmexMessage(
@@ -54,10 +101,21 @@ data class PmexUiState(
     val authenticated: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
+    val captchaLink: String? = null,
+    val packetTestStatus: PacketTestStatus = PacketTestStatus.IDLE,
+    val packetTestMessage: String? = null,
+    val packetTestLatencyMs: Long? = null,
     val chats: List<PmexChat> = emptyList(),
+    val folders: List<PmexFolder> = emptyList(),
+    val foldersLoading: Boolean = false,
+    val contacts: List<PmexContact> = emptyList(),
+    val contactsLoading: Boolean = false,
+    val calls: List<PmexCall> = emptyList(),
+    val callsLoading: Boolean = false,
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
-    val viewerId: Long = 0L
+    val viewerId: Long = 0L,
+    val viewerName: String = "Аккаунт"
 )
 
 /**
@@ -99,8 +157,71 @@ class MaxSessionManager(context: Context) {
     private var passwordTrackId: String? = null
     private var pendingPhone: String = ""
     private var activeChatId: Long? = null
+    private val requestedContactIds = mutableSetOf<Long>()
+    private val contactRequestSequences = mutableSetOf<Int>()
+    private val requestedCallHistoryChatIds = mutableSetOf<Long>()
+    private val callHistorySequences = mutableMapOf<Int, Long>()
+    private var foldersRequestSeq: Int? = null
+    private var pendingPacketTestSeq: Int? = null
+    private var packetTestStartedAt: Long = 0L
+    private var privacyModeEnabled = false
 
-    init {
+    fun setPrivacyMode(enabled: Boolean) {
+        if (privacyModeEnabled == enabled) return
+        privacyModeEnabled = enabled
+        client.setPrivacyMode(enabled)
+        pendingPacketTestSeq = null
+        if (!started) return
+        if (client.isConnected()) {
+            _state.value = _state.value.copy(
+                status = "Применяем настройки конфиденциальности…",
+                packetTestStatus = PacketTestStatus.IDLE,
+                packetTestMessage = null,
+                packetTestLatencyMs = null
+            )
+            client.reconnectNow()
+        }
+    }
+
+    fun runPacketTest() {
+        if (!client.isAuthed()) {
+            _state.value = _state.value.copy(
+                packetTestStatus = PacketTestStatus.FAILED,
+                packetTestMessage = "Нет активного соединения с MAX. Повторите после подключения.",
+                packetTestLatencyMs = null
+            )
+            return
+        }
+        val seq = client.loadChats()
+        pendingPacketTestSeq = seq
+        packetTestStartedAt = SystemClock.elapsedRealtime()
+        _state.value = _state.value.copy(
+            packetTestStatus = PacketTestStatus.RUNNING,
+            packetTestMessage = "Отправлен безопасный запрос чтения списка чатов. Ожидаем ответ сервера…",
+            packetTestLatencyMs = null
+        )
+        scope.launch {
+            delay(12_000L)
+            if (pendingPacketTestSeq == seq) {
+                pendingPacketTestSeq = null
+                _state.value = _state.value.copy(
+                    packetTestStatus = PacketTestStatus.FAILED,
+                    packetTestMessage = "Ответ MAX не получен за 12 секунд.",
+                    packetTestLatencyMs = null
+                )
+            }
+        }
+    }
+
+    @Volatile private var started = false
+
+    /** Apply persisted privacy preferences before any network connection is opened. */
+    fun start(minimizeDeviceInfo: Boolean) {
+        if (started) return
+        started = true
+        privacyModeEnabled = minimizeDeviceInfo
+        client.setPrivacyMode(minimizeDeviceInfo)
+
         deviceIdResult.exceptionOrNull()?.let {
             _state.value = _state.value.copy(
                 status = "Защищённое хранилище недоступно",
@@ -109,9 +230,7 @@ class MaxSessionManager(context: Context) {
         } ?: observeClient()
 
         if (deviceIdResult.isSuccess) {
-            scope.launch {
-                restoreSession()
-            }
+            scope.launch { restoreSession() }
         }
     }
 
@@ -147,6 +266,7 @@ class MaxSessionManager(context: Context) {
                         error = null
                     )
                     client.loadChats()
+                    loadFolders()
                 }
             }
         }
@@ -190,8 +310,45 @@ class MaxSessionManager(context: Context) {
             return
         }
         pendingPhone = normalized
-        _state.value = _state.value.copy(loading = true, error = null)
-        client.requestCode(normalized)
+        _state.value = _state.value.copy(loading = true, error = null, captchaLink = null)
+        if (client.requestCode(normalized) < 0) {
+            _state.value = _state.value.copy(
+                loading = false,
+                error = "Не удалось отправить запрос: соединение с MAX потеряно. Подключитесь и повторите."
+            )
+        }
+    }
+
+    fun submitCaptchaToken(token: String) {
+        if (token.isBlank() || pendingPhone.isBlank()) {
+            setError("Проверка CAPTCHA завершилась без токена. Запросите её заново.")
+            return
+        }
+        if (!client.isConnected()) {
+            _state.value = _state.value.copy(
+                screen = PmexScreen.PHONE,
+                captchaLink = null,
+                loading = false,
+                error = "Соединение с MAX потеряно во время проверки. Дождитесь подключения и запросите новую проверку."
+            )
+            return
+        }
+        _state.value = _state.value.copy(
+            screen = PmexScreen.PHONE,
+            captchaLink = null,
+            loading = true,
+            error = null
+        )
+        if (client.requestCode(pendingPhone, captchaToken = token) < 0) {
+            _state.value = _state.value.copy(
+                loading = false,
+                error = "Не удалось отправить проверенный запрос: соединение потеряно. Запросите новую проверку."
+            )
+        }
+    }
+
+    fun cancelCaptcha() {
+        _state.value = _state.value.copy(screen = PmexScreen.PHONE, captchaLink = null, loading = false, error = null)
     }
 
     fun verifyCode(code: String) {
@@ -231,20 +388,77 @@ class MaxSessionManager(context: Context) {
     }
 
     private fun handleFrame(frame: WsFrame) {
-        val payload = frame.payload ?: return
+        val callHistoryChatId = callHistorySequences.remove(frame.seq)
+        val isContactResponse = contactRequestSequences.remove(frame.seq)
+        val isFoldersResponse = foldersRequestSeq == frame.seq
+        if (isFoldersResponse) foldersRequestSeq = null
 
         if (frame.cmd == 3) {
-            _state.value = _state.value.copy(
-                loading = false,
-                error = serverError(
-                    payload,
-                    "MAX отклонил запрос. Проверьте номер и повторите попытку."
+            if (callHistoryChatId != null) {
+                _state.value = _state.value.copy(callsLoading = callHistorySequences.isNotEmpty())
+                return
+            }
+            if (isContactResponse) _state.value = _state.value.copy(contactsLoading = false)
+            if (isFoldersResponse) _state.value = _state.value.copy(foldersLoading = false)
+        }
+
+        val payload = frame.payload ?: run {
+            if (isContactResponse) _state.value = _state.value.copy(contactsLoading = false)
+            if (isFoldersResponse) _state.value = _state.value.copy(foldersLoading = false)
+            if (callHistoryChatId != null) _state.value = _state.value.copy(callsLoading = callHistorySequences.isNotEmpty())
+            return
+        }
+
+        if (frame.seq == pendingPacketTestSeq && frame.opcode == Opcodes.LOAD_CHATS) {
+            pendingPacketTestSeq = null
+            val elapsed = (SystemClock.elapsedRealtime() - packetTestStartedAt).coerceAtLeast(0L)
+            if (frame.cmd == 3) {
+                _state.value = _state.value.copy(
+                    packetTestStatus = PacketTestStatus.FAILED,
+                    packetTestMessage = serverError(payload, "MAX отклонил диагностический запрос."),
+                    packetTestLatencyMs = elapsed
                 )
-            )
+            } else {
+                _state.value = _state.value.copy(
+                    packetTestStatus = PacketTestStatus.SUCCESS,
+                    packetTestMessage = "Пакет отправлен, ответ MAX получен.",
+                    packetTestLatencyMs = elapsed
+                )
+            }
+        }
+
+        if (frame.cmd == 3) {
+            if (frame.opcode == Opcodes.AUTH_REQUEST) {
+                if (isTerminalAuthError(payload)) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        captchaLink = null,
+                        error = serverError(payload, "MAX отклонил запрос. Попробуйте позже.")
+                    )
+                    return
+                }
+                _state.value = _state.value.copy(
+                    loading = true,
+                    error = null,
+                    status = "MAX запросил дополнительную проверку…"
+                )
+                if (client.requestCaptcha(pendingPhone) < 0) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        error = "Соединение с MAX потеряно. Повторите запрос после подключения."
+                    )
+                }
+                return
+            }
+            val message = if (frame.opcode == Opcodes.PHONE_AUTH_REQUEST) {
+                "MAX не выдал ссылку на CAPTCHA. " + serverError(payload, "Подождите немного и попробуйте снова.")
+            } else serverError(payload, "MAX отклонил запрос. Проверьте данные и повторите попытку.")
+            _state.value = _state.value.copy(loading = false, captchaLink = null, error = message)
             return
         }
 
         when (frame.opcode) {
+            Opcodes.PHONE_AUTH_REQUEST -> handleCaptchaResponse(payload)
             Opcodes.AUTH_REQUEST -> handlePhoneAuthResponse(payload)
             Opcodes.AUTH -> handleVerifyResponse(payload)
             Opcodes.REGISTER, Opcodes.LOGIN_PASSWORD -> handleTokenResponse(payload)
@@ -253,18 +467,38 @@ class MaxSessionManager(context: Context) {
                     val profile = payload["profile"] as? Map<*, *>
                     val contact = profile?.get("contact") as? Map<*, *>
                     val id = asLong(contact?.get("id"))
-                    if (id > 0L && _state.value.viewerId == 0L) {
-                        _state.value = _state.value.copy(viewerId = id)
-                        scope.launch {
-                            runCatching { metadataStore.saveViewerId(id) }
-                        }
-                    }
+                    val nameEntries = (contact?.get("names") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+                    val displayName = nameEntries.firstOrNull { it["type"]?.toString() == "FULL_NAME" }
+                        ?.get("name")?.toString()?.takeIf { it.isNotBlank() }
+                        ?: listOf(contact?.get("firstName")?.toString(), contact?.get("lastName")?.toString())
+                            .filterNotNull().filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Аккаунт" }
+                    _state.value = _state.value.copy(
+                        viewerId = if (id > 0L) id else _state.value.viewerId,
+                        viewerName = displayName
+                    )
+                    if (id > 0L) scope.launch { runCatching { metadataStore.saveViewerId(id) } }
                 }
                 handleChatsPayload(payload)
             }
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
+            Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
+            Opcodes.LOAD_FOLDERS -> handleFoldersPayload(payload)
+            Opcodes.GET_CALL_HISTORY -> handleCallHistoryPayload(payload, callHistoryChatId)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
         }
+    }
+
+    private fun handleCaptchaResponse(payload: Map<String, Any?>) {
+        val link = payload["link"]?.toString()?.takeIf {
+            it.startsWith("https://id.vk.ru/") || it.startsWith("https://id.vk.com/")
+        }
+        if (link.isNullOrBlank()) {
+            _state.value = _state.value.copy(loading = false,
+                error = serverError(payload, "MAX запросил дополнительную проверку, но не прислал ссылку CAPTCHA."))
+            return
+        }
+        _state.value = _state.value.copy(screen = PmexScreen.CAPTCHA, captchaLink = link,
+            loading = false, error = null, status = "Пройдите проверку MAX")
     }
 
     private fun handlePhoneAuthResponse(payload: Map<String, Any?>) {
@@ -273,6 +507,7 @@ class MaxSessionManager(context: Context) {
             authToken = token
             _state.value = _state.value.copy(
                 screen = PmexScreen.CODE,
+                captchaLink = null,
                 loading = false,
                 error = null
             )
@@ -331,8 +566,30 @@ class MaxSessionManager(context: Context) {
         )
     }
 
+    private fun isTerminalAuthError(payload: Map<String, Any?>): Boolean {
+        val nestedError = payload["error"] as? Map<*, *>
+        val code = (
+            nestedError?.get("code")
+                ?: nestedError?.get("type")
+                ?: payload["errorCode"]
+                ?: payload["error"]
+            )?.toString()?.lowercase().orEmpty()
+
+        val terminalMarkers = listOf(
+            "flood",
+            "blocked",
+            "suspended",
+            "rate.limit",
+            "rate_limit",
+            "too.many"
+        )
+        return terminalMarkers.any(code::contains)
+    }
+
     private fun serverError(payload: Map<String, Any?>, fallback: String): String {
-        val code = payload["error"]?.toString()?.lowercase().orEmpty()
+        val nestedError = payload["error"] as? Map<*, *>
+        val code = (nestedError?.get("code") ?: nestedError?.get("type")
+            ?: payload["errorCode"] ?: payload["error"])?.toString()?.lowercase().orEmpty()
         return when (code) {
             "login.flood", "too.many.requests" ->
                 "Слишком много запросов. Подождите и попробуйте позже."
@@ -344,7 +601,8 @@ class MaxSessionManager(context: Context) {
                 "MAX запросил дополнительную CAPTCHA. В PMEX пока нет встроенного экрана этой проверки; SMS не отправлена."
             "auth.blocked", "error.profile.blocked", "error.profile.suspended" ->
                 "Профиль заблокирован. Восстановление доступно через поддержку MAX."
-            else -> payload["localizedMessage"]?.toString()?.takeIf { it.isNotBlank() }
+            else -> nestedError?.get("message")?.toString()?.takeIf { it.isNotBlank() }
+                ?: payload["localizedMessage"]?.toString()?.takeIf { it.isNotBlank() }
                 ?: payload["message"]?.toString()?.takeIf { it.isNotBlank() }
                 ?: fallback
         }
@@ -409,6 +667,10 @@ class MaxSessionManager(context: Context) {
     private fun parseChat(map: Map<*, *>): PmexChat? {
         if (!map.containsKey("id") && !map.containsKey("cid")) return null
         val id = asLong(map["id"]).takeIf { map.containsKey("id") } ?: asLong(map["cid"])
+        val type = map["type"]?.toString()?.uppercase(Locale.ROOT) ?: "CHAT"
+        val participants = map["participants"] as? Map<*, *>
+        val peerId = participants?.keys?.mapNotNull { it.toString().toLongOrNull() }
+            ?.firstOrNull { it != _state.value.viewerId } ?: 0L
         val title = (map["title"]?.toString() ?: map["name"]?.toString())
             ?.takeIf { it.isNotBlank() && it != "null" }
             ?: when (map["type"]?.toString()) {
@@ -429,8 +691,152 @@ class MaxSessionManager(context: Context) {
             title = title,
             preview = preview,
             lastEventTime = asLong(map["lastEventTime"]),
-            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0)
+            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0),
+            type = type,
+            peerId = peerId
         )
+    }
+
+    private fun handleFoldersPayload(payload: Map<String, Any?>) {
+        val rawFolders = payload["folders"] as? List<*>
+        if (rawFolders == null) {
+            _state.value = _state.value.copy(foldersLoading = false)
+            return
+        }
+        val order = (payload["foldersOrder"] as? List<*>)?.map { it.toString() }.orEmpty()
+        val orderIndex = order.withIndex().associate { it.value to it.index }
+        val folders = rawFolders.mapNotNull { item ->
+            val folder = item as? Map<*, *> ?: return@mapNotNull null
+            val id = folder["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val title = folder["title"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val filters = (folder["filters"] as? List<*>)?.mapNotNull { it.toString().toIntOrNull() }.orEmpty()
+            val include = (folder["include"] as? List<*>)?.mapNotNull { it.toString().toLongOrNull() }?.toSet().orEmpty()
+            PmexFolder(
+                id = id, title = title, filters = filters, includeChatIds = include,
+                sourceId = asLong(folder["sourceId"]).takeIf { it > 0L } ?: 1L
+            )
+        }.distinctBy { it.id }.sortedWith(
+            compareBy<PmexFolder> { orderIndex[it.id] ?: Int.MAX_VALUE }
+                .thenBy { it.title.lowercase(Locale.ROOT) }
+        )
+        _state.value = _state.value.copy(folders = folders, foldersLoading = false)
+    }
+
+    private fun handleContactsPayload(payload: Map<String, Any?>) {
+        val rawContacts = payload["contacts"] as? List<*>
+        if (rawContacts == null) {
+            _state.value = _state.value.copy(contactsLoading = false)
+            return
+        }
+        val contacts = rawContacts.mapNotNull { item ->
+            val contact = item as? Map<*, *> ?: return@mapNotNull null
+            val id = asLong(contact["id"])
+            if (id <= 0L) return@mapNotNull null
+            val names = contact["names"] as? List<*>
+            val nameEntries = names.orEmpty().mapNotNull { it as? Map<*, *> }
+            val fullName = nameEntries.firstOrNull { it["type"]?.toString() == "FULL_NAME" }
+                ?.get("name")?.toString()
+            val name = fullName?.takeIf { it.isNotBlank() }
+                ?: nameEntries.mapNotNull { it["name"]?.toString()?.takeIf(String::isNotBlank) }
+                    .joinToString(" ").ifBlank { "Контакт" }
+            PmexContact(id = id, name = name, about = contact["about"]?.toString().orEmpty())
+        }.distinctBy { it.id }.sortedBy { it.name.lowercase(Locale.ROOT) }
+        _state.value = _state.value.copy(contacts = contacts, contactsLoading = false)
+    }
+
+    private fun handleCallHistoryPayload(payload: Map<String, Any?>, requestedChatId: Long?) {
+        val history = payload["history"] as? List<*> ?: emptyList<Any>()
+        val parsed = history.mapNotNull { item ->
+            val entry = item as? Map<*, *> ?: return@mapNotNull null
+            val message = entry["message"] as? Map<*, *> ?: return@mapNotNull null
+            val attaches = message["attaches"] as? List<*> ?: return@mapNotNull null
+            val call = attaches.mapNotNull { it as? Map<*, *> }
+                .firstOrNull { it["_type"]?.toString() == "CALL" } ?: return@mapNotNull null
+            val chatId = asLong(entry["chatId"]).takeIf { it > 0L } ?: requestedChatId ?: return@mapNotNull null
+            val time = asLong(message["time"])
+            val duration = asLong(call["duration"]).coerceAtLeast(0L)
+            val senderId = asLong(message["sender"] ?: message["userId"])
+            val title = _state.value.chats.firstOrNull { it.id == chatId }?.title ?: "Звонок"
+            val messageId = message["id"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: "$chatId:$time:${duration}"
+            PmexCall(
+                id = "$chatId:$messageId",
+                chatId = chatId,
+                title = title,
+                time = time,
+                durationMs = duration,
+                video = call["callType"]?.toString() == "VIDEO",
+                incoming = senderId > 0L && senderId != _state.value.viewerId,
+                missed = duration == 0L
+            )
+        }
+        _state.value = _state.value.copy(
+            calls = (_state.value.calls + parsed).distinctBy { it.id }
+                .sortedByDescending { it.time }.take(100),
+            callsLoading = callHistorySequences.isNotEmpty()
+        )
+    }
+
+    /** Fetch only contacts already present in PMEX dialogs; never reads Android's address book. */
+    fun loadContacts(force: Boolean = false) {
+        if (!client.isAuthed()) return
+        val ids = _state.value.chats.asSequence()
+            .filter { it.isDialog }
+            .map { it.peerId }
+            .filter { it > 0L }
+            .distinct()
+            .take(100)
+            .toList()
+        if (ids.isEmpty()) {
+            _state.value = _state.value.copy(contactsLoading = false)
+            return
+        }
+        if (force) requestedContactIds.removeAll(ids.toSet())
+        val pending = ids.filterNot { it in requestedContactIds }
+        if (pending.isEmpty()) return
+        requestedContactIds.addAll(pending)
+        _state.value = _state.value.copy(contactsLoading = true)
+        contactRequestSequences.add(client.loadContacts(pending))
+    }
+
+    /** Load real folder definitions using the server-provided order. */
+    fun loadFolders(force: Boolean = false) {
+        if (!client.isAuthed()) return
+        if (foldersRequestSeq != null && !force) return
+        _state.value = _state.value.copy(foldersLoading = true)
+        foldersRequestSeq = client.loadFolders(chatId = 0L, folderSync = 0L)
+    }
+
+    /** MAX exposes per-dialog call history, so keep requests bounded and lazy. */
+    fun loadCallHistory(force: Boolean = false) {
+        if (!client.isAuthed()) return
+        val recentDialogs = _state.value.chats.asSequence()
+            .filter { it.isDialog }
+            .sortedByDescending { it.lastEventTime }
+            .take(12)
+            .toList()
+        if (force) {
+            requestedCallHistoryChatIds.removeAll(recentDialogs.map { it.id }.toSet())
+            _state.value = _state.value.copy(calls = emptyList())
+        }
+        val pending = recentDialogs.filterNot { it.id in requestedCallHistoryChatIds }
+        if (pending.isEmpty()) {
+            if (callHistorySequences.isEmpty()) _state.value = _state.value.copy(callsLoading = false)
+            return
+        }
+        requestedCallHistoryChatIds.addAll(pending.map { it.id })
+        _state.value = _state.value.copy(callsLoading = true)
+        pending.forEach { chat ->
+            val seq = client.loadCallHistory(chat.id, count = 10)
+            callHistorySequences[seq] = chat.id
+        }
+        scope.launch {
+            delay(15_000L)
+            if (callHistorySequences.isNotEmpty()) {
+                callHistorySequences.clear()
+                _state.value = _state.value.copy(callsLoading = false)
+            }
+        }
     }
 
     fun openChat(chat: PmexChat) {
@@ -565,6 +971,11 @@ class MaxSessionManager(context: Context) {
         activeChatId = null
         authToken = null
         passwordTrackId = null
+        requestedContactIds.clear()
+        contactRequestSequences.clear()
+        requestedCallHistoryChatIds.clear()
+        callHistorySequences.clear()
+        foldersRequestSeq = null
         scope.launch {
             try {
                 tokenStore.clear()
