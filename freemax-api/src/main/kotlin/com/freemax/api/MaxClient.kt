@@ -195,9 +195,12 @@ class MaxClient(
 
     fun requestCaptcha(phone: String): Int {
         val seq = nextSeq()
-        webSocket.sendRequest(seq, Opcodes.PHONE_AUTH_REQUEST,
-            mapOf("source" to "auth", "identifier" to phone))
-        return seq
+        val sent = webSocket.sendRequest(
+            seq,
+            Opcodes.PHONE_AUTH_REQUEST,
+            mapOf("source" to "auth", "identifier" to phone)
+        )
+        return if (sent) seq else -1
     }
 
     /**
@@ -217,8 +220,8 @@ class MaxClient(
             "language" to language
         )
         if (!captchaToken.isNullOrBlank()) payload["captchaToken"] = captchaToken
-        webSocket.sendRequest(seq, Opcodes.AUTH_REQUEST, payload)
-        return seq
+        val sent = webSocket.sendRequest(seq, Opcodes.AUTH_REQUEST, payload)
+        return if (sent) seq else -1
     }
 
     /**

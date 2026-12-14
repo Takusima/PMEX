@@ -257,7 +257,12 @@ class MaxSessionManager(context: Context) {
         }
         pendingPhone = normalized
         _state.value = _state.value.copy(loading = true, error = null, captchaLink = null)
-        client.requestCode(normalized)
+        if (client.requestCode(normalized) < 0) {
+            _state.value = _state.value.copy(
+                loading = false,
+                error = "Не удалось отправить запрос: соединение с MAX потеряно. Подключитесь и повторите."
+            )
+        }
     }
 
     fun submitCaptchaToken(token: String) {
@@ -265,8 +270,27 @@ class MaxSessionManager(context: Context) {
             setError("Проверка CAPTCHA завершилась без токена. Запросите её заново.")
             return
         }
-        _state.value = _state.value.copy(screen = PmexScreen.PHONE, captchaLink = null, loading = true, error = null)
-        client.requestCode(pendingPhone, captchaToken = token)
+        if (!client.isConnected()) {
+            _state.value = _state.value.copy(
+                screen = PmexScreen.PHONE,
+                captchaLink = null,
+                loading = false,
+                error = "Соединение с MAX потеряно во время проверки. Дождитесь подключения и запросите новую проверку."
+            )
+            return
+        }
+        _state.value = _state.value.copy(
+            screen = PmexScreen.PHONE,
+            captchaLink = null,
+            loading = true,
+            error = null
+        )
+        if (client.requestCode(pendingPhone, captchaToken = token) < 0) {
+            _state.value = _state.value.copy(
+                loading = false,
+                error = "Не удалось отправить проверенный запрос: соединение потеряно. Запросите новую проверку."
+            )
+        }
     }
 
     fun cancelCaptcha() {
@@ -332,9 +356,25 @@ class MaxSessionManager(context: Context) {
 
         if (frame.cmd == 3) {
             if (frame.opcode == Opcodes.AUTH_REQUEST) {
-                _state.value = _state.value.copy(loading = true, error = null,
-                    status = "MAX запросил дополнительную проверку…")
-                client.requestCaptcha(pendingPhone)
+                if (isTerminalAuthError(payload)) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        captchaLink = null,
+                        error = serverError(payload, "MAX отклонил запрос. Попробуйте позже.")
+                    )
+                    return
+                }
+                _state.value = _state.value.copy(
+                    loading = true,
+                    error = null,
+                    status = "MAX запросил дополнительную проверку…"
+                )
+                if (client.requestCaptcha(pendingPhone) < 0) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        error = "Соединение с MAX потеряно. Повторите запрос после подключения."
+                    )
+                }
                 return
             }
             val message = if (frame.opcode == Opcodes.PHONE_AUTH_REQUEST) {
@@ -444,6 +484,26 @@ class MaxSessionManager(context: Context) {
             loading = false,
             error = serverError(payload, "Код не принят. Проверьте его и повторите.")
         )
+    }
+
+    private fun isTerminalAuthError(payload: Map<String, Any?>): Boolean {
+        val nestedError = payload["error"] as? Map<*, *>
+        val code = (
+            nestedError?.get("code")
+                ?: nestedError?.get("type")
+                ?: payload["errorCode"]
+                ?: payload["error"]
+            )?.toString()?.lowercase().orEmpty()
+
+        val terminalMarkers = listOf(
+            "flood",
+            "blocked",
+            "suspended",
+            "rate.limit",
+            "rate_limit",
+            "too.many"
+        )
+        return terminalMarkers.any(code::contains)
     }
 
     private fun serverError(payload: Map<String, Any?>, fallback: String): String {

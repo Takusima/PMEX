@@ -340,7 +340,12 @@ private fun CaptchaScreen(
         Text("Пройдите проверку безопасности. После успешного завершения PMEX повторит запрос SMS-кода.",
             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (pageError != null) ErrorText(pageError, Modifier.padding(16.dp))
+        if (pageError != null) {
+            ErrorText(pageError, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            TextButton(onClick = onBack, modifier = Modifier.padding(horizontal = 12.dp)) {
+                Text("Назад и запросить новую проверку")
+            }
+        }
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
@@ -358,6 +363,11 @@ private fun CaptchaScreen(
                                 val token = uri.getQueryParameter("token")
                                 if (!token.isNullOrBlank()) onToken(token)
                                 else pageError = "VK ID не вернул токен проверки."
+                                return true
+                            }
+                            if (uri.scheme == "pmexcaptcha" && uri.host == "error") {
+                                pageError = uri.getQueryParameter("message")
+                                    ?: "Не удалось загрузить проверку. Вернитесь назад и запросите её заново."
                                 return true
                             }
                             return false
@@ -378,20 +388,25 @@ private fun CaptchaScreen(
                         </style></head><body>
                         <div id="status">Загрузка проверки безопасности…</div><div id="captcha"></div>
                         <script type="module">
-                          import { CaptchaWidget } from 'https://esm.sh/@vkid/captcha@2.0.0';
-                          const widget = new CaptchaWidget();
-                          widget.on('captcha: success', ({ token }) => {
-                            document.getElementById('status').textContent = 'Проверка пройдена. Возвращаемся в PMEX…';
-                            window.location.href = 'pmexcaptcha://success?token=' + encodeURIComponent(token);
-                          });
-                          widget.on('captcha: token expired', () => {
-                            document.getElementById('status').textContent = 'Срок проверки истёк. Вернитесь назад и запросите новую проверку.';
-                          });
+                          const status = document.getElementById('status');
+                          const reportError = (message) => {
+                            status.textContent = message;
+                            window.location.href = 'pmexcaptcha://error?message=' + encodeURIComponent(message);
+                          };
                           try {
+                            const { CaptchaWidget } = await import('https://esm.sh/@vkid/captcha@2.0.0');
+                            const widget = new CaptchaWidget();
+                            widget.on('captcha: success', ({ token }) => {
+                              status.textContent = 'Проверка пройдена. Возвращаемся в PMEX…';
+                              window.location.href = 'pmexcaptcha://success?token=' + encodeURIComponent(token);
+                            });
+                            widget.on('captcha: token expired', () => {
+                              reportError('Срок проверки истёк. Вернитесь назад и запросите новую проверку.');
+                            });
                             await widget.render({ link: $quotedLink, container: '#captcha', lang: 'ru' });
-                            document.getElementById('status').textContent = 'Подтвердите, что вы не робот.';
-                          } catch (e) {
-                            document.getElementById('status').textContent = 'Не удалось открыть виджет проверки. Проверьте соединение и вернитесь назад.';
+                            status.textContent = 'Подтвердите, что вы не робот.';
+                          } catch (error) {
+                            reportError('Не удалось загрузить проверку. Проверьте интернет, вернитесь назад и запросите CAPTCHA заново.');
                           }
                         </script></body></html>
                     """.trimIndent()
