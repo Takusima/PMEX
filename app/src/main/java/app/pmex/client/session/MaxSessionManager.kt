@@ -814,7 +814,7 @@ class MaxSessionManager(context: Context) {
         } finally {
             recordNetworkAudit(
                 NetworkAuditEntry(
-                    id = System.nanoTime(),
+                    id = System.nanoTime() or Long.MIN_VALUE,
                     timestampMs = System.currentTimeMillis(),
                     host = url.host,
                     path = "/<путь скрыт>",
@@ -828,7 +828,7 @@ class MaxSessionManager(context: Context) {
                         "multipart.contentType"
                     ),
                     byteCount = prefix.size.toLong() + size + suffix.size.toLong(),
-                    outcome = responseStatus?.let { "HTTP $it" } ?: "Ошибка/прервано",
+                    outcome = responseStatus?.let { code -> if (code in 200..299) "HTTP $code" else "Ошибка HTTP $code" } ?: "Ошибка/прервано",
                     responseCode = responseStatus
                 )
             )
