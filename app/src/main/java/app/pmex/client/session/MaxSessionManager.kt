@@ -72,6 +72,24 @@ data class PmexFolder(
     val updateTime: Long
 )
 
+data class PmexStickerSet(
+    val id: String,
+    val title: String,
+    val stickerSetIds: List<Long>,
+    val totalCount: Int
+)
+
+data class PmexSticker(
+    val id: Long,
+    val setId: Long,
+    val type: String,
+    val imageUrl: String?,
+    val animationUrl: String?,
+    val width: Int,
+    val height: Int,
+    val tags: List<String>
+)
+
 data class PmexAttachment(
     val type: String,
     val url: String? = null,
@@ -127,6 +145,9 @@ data class PmexUiState(
     val profile: PmexProfile? = null,
     val folders: List<PmexFolder> = emptyList(),
     val foldersLoading: Boolean = false,
+    val stickerSets: List<PmexStickerSet> = emptyList(),
+    val stickers: List<PmexSticker> = emptyList(),
+    val stickersLoading: Boolean = false,
     val calls: List<PmexCallRecord> = emptyList(),
     val callsLoading: Boolean = false,
     val isRecordingVoice: Boolean = false,
@@ -1286,6 +1307,164 @@ class MaxSessionManager(context: Context) {
                 )
             }
         }
+    }
+
+    fun refreshStickers() {
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(stickersLoading = true, error = null)
+        scope.launch {
+            try {
+                val catalog = client.request(
+                    Opcodes.STICKER_DATA,
+                    mapOf("type" to "STICKER", "sync" to 0),
+                    timeoutMs = 15000
+                )?.payload ?: error("MAX не вернул каталог стикеров.")
+                val sets = parseStickerSections(catalog)
+                val orderedIds = extractStickerIds(catalog)
+                val pagedIds = mutableListOf<Long>()
+                var marker = 0L
+                var pageCount = 0
+                do {
+                    val page = client.request(
+                        Opcodes.STICKER_SYNC,
+                        mapOf(
+                            "sectionId" to "NEW_STICKER_SETS",
+                            "from" to marker,
+                            "count" to 100
+                        ),
+                        timeoutMs = 12000
+                    )?.payload ?: break
+                    val ids = (page["stickerSets"] as? List<*>)?.mapNotNull { it.toString().toLongOrNull() }.orEmpty()
+                    pagedIds += ids
+                    marker = asLong(page["marker"])
+                    pageCount++
+                } while (marker > 0L && pageCount < 10)
+
+                val stickerIds = (orderedIds + extractRecentStickerIds(catalog)).distinct().take(500)
+                val stickers = stickerIds.chunked(80).flatMap { batch ->
+                    val response = client.request(
+                        Opcodes.STICKER_OBJECTS,
+                        mapOf("type" to "STICKER", "ids" to batch.map { MsgPack.BigInt(it) }),
+                        timeoutMs = 15000
+                    )?.payload ?: return@flatMap emptyList<PmexSticker>()
+                    parseStickerObjects(response)
+                }.distinctBy { it.id }
+
+                val mergedSets = (sets + pagedIds.distinct().map { id ->
+                    PmexStickerSet(
+                        id = "set:$id",
+                        title = "Набор $id",
+                        stickerSetIds = listOf(id),
+                        totalCount = 0
+                    )
+                }).distinctBy { it.id }
+                _state.value = _state.value.copy(
+                    stickerSets = mergedSets,
+                    stickers = stickers,
+                    stickersLoading = false,
+                    error = if (stickers.isEmpty()) "MAX вернул список наборов, но не вернул доступные объекты стикеров." else null
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    stickersLoading = false,
+                    error = error.message ?: "Не удалось загрузить стикеры."
+                )
+            }
+        }
+    }
+
+    private fun parseStickerSections(payload: Map<String, Any?>): List<PmexStickerSet> {
+        val sections = payload["sections"] as? List<*> ?: return emptyList()
+        return sections.mapNotNull { raw ->
+            val section = raw as? Map<*, *> ?: return@mapNotNull null
+            val ids = (section["stickerSets"] as? List<*>)?.mapNotNull {
+                it.toString().toLongOrNull()
+            }.orEmpty()
+            val sectionId = section["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            if (ids.isEmpty()) return@mapNotNull null
+            PmexStickerSet(
+                id = sectionId,
+                title = section["title"]?.toString()?.ifBlank { sectionId } ?: sectionId,
+                stickerSetIds = ids,
+                totalCount = asLong(section["totalCount"]).toInt().coerceAtLeast(ids.size)
+            )
+        }
+    }
+
+    private fun extractStickerIds(payload: Map<String, Any?>): List<Long> {
+        val raw = payload["stickersOrder"] as? List<*> ?: return emptyList()
+        return raw.mapNotNull { it.toString().toLongOrNull() }
+    }
+
+    private fun extractRecentStickerIds(payload: Map<String, Any?>): List<Long> {
+        val sections = payload["sections"] as? List<*> ?: return emptyList()
+        return sections.flatMap { raw ->
+            val section = raw as? Map<*, *> ?: return@flatMap emptyList()
+            (section["recentsList"] as? List<*>)?.mapNotNull { item ->
+                when (item) {
+                    is Number -> item.toLong()
+                    is Map<*, *> -> asLong(item["id"] ?: item["stickerId"]).takeIf { it > 0L }
+                    else -> item.toString().toLongOrNull()
+                }
+            }.orEmpty()
+        }
+    }
+
+    private fun parseStickerObjects(payload: Map<String, Any?>): List<PmexSticker> {
+        val raw = (payload["stickers"] ?: payload["items"] ?: payload["result"]) as? List<*>
+            ?: return emptyList()
+        return raw.mapNotNull { item ->
+            val sticker = item as? Map<*, *> ?: return@mapNotNull null
+            val id = asLong(sticker["id"])
+            if (id <= 0L) return@mapNotNull null
+            val image = (sticker["url"] ?: sticker["iconUrl"])?.toString()?.takeIf(::isSafeMediaSource)
+            val animation = sticker["lottieUrl"]?.toString()?.takeIf(::isSafeMediaSource)
+            PmexSticker(
+                id = id,
+                setId = asLong(sticker["setId"]),
+                type = sticker["type"]?.toString() ?: "IMAGE",
+                imageUrl = image,
+                animationUrl = animation,
+                width = asLong(sticker["width"]).toInt().coerceIn(0, 2048),
+                height = asLong(sticker["height"]).toInt().coerceIn(0, 2048),
+                tags = (sticker["tags"] as? List<*>)?.map { it.toString() }.orEmpty()
+            )
+        }
+    }
+
+    fun sendSticker(sticker: PmexSticker) {
+        val chatId = activeChatId ?: return
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        if (sticker.setId <= 0L) {
+            setError("У стикера отсутствует ID набора.")
+            return
+        }
+        val serverStickerType = when (sticker.type.uppercase()) {
+            "IMAGE", "WEBP" -> "STATIC"
+            else -> {
+                setError("Этот формат стикера пока не имеет подтверждённого формата отправки.")
+                return
+            }
+        }
+        client.sendMessage(
+            chatId = chatId,
+            text = "",
+            postId = System.currentTimeMillis(),
+            attaches = listOf(
+                mapOf(
+                    "_type" to "STICKER",
+                    "stickerType" to serverStickerType,
+                    "setId" to MsgPack.BigInt(sticker.setId),
+                    "stickerId" to MsgPack.BigInt(sticker.id)
+                )
+            )
+        )
     }
 
     fun saveProfile(firstName: String, lastName: String) {
