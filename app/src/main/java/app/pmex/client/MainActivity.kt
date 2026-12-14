@@ -7,11 +7,11 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.compose.runtime.LaunchedEffect
 import app.pmex.client.storage.preferences.PrivacySettingsRepository
 import app.pmex.client.ui.PMEXApp
 import app.pmex.client.ui.theme.PMEXTheme
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 
 class MainActivity : ComponentActivity() {
     private val privacySettings by lazy(LazyThreadSafetyMode.NONE) {
@@ -21,16 +21,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val session = (application as PMEXApplication).session
+        lifecycleScope.launch {
+            val minimizeDeviceInfo = runCatching {
+                privacySettings.minimizeDeviceInfo.first()
+            }.getOrDefault(false)
+            session.start(minimizeDeviceInfo)
+        }
 
         setContent {
             val blockScreenshots = privacySettings.blockScreenshots
                 .collectAsStateWithLifecycle(initialValue = true)
             val minimizeDeviceInfo = privacySettings.minimizeDeviceInfo
                 .collectAsStateWithLifecycle(initialValue = false)
-
-            LaunchedEffect(minimizeDeviceInfo.value) {
-                session.setPrivacyMode(minimizeDeviceInfo.value)
-            }
 
             SideEffect {
                 if (blockScreenshots.value) {
@@ -52,7 +54,10 @@ class MainActivity : ComponentActivity() {
                     },
                     minimizeDeviceInfo = minimizeDeviceInfo.value,
                     onMinimizeDeviceInfoChange = { enabled ->
-                        lifecycleScope.launch { privacySettings.setMinimizeDeviceInfo(enabled) }
+                        lifecycleScope.launch {
+                            privacySettings.setMinimizeDeviceInfo(enabled)
+                            session.setPrivacyMode(enabled)
+                        }
                     }
                 )
             }

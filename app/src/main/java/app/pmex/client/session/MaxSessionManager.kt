@@ -118,6 +118,7 @@ class MaxSessionManager(context: Context) {
         privacyModeEnabled = enabled
         client.setPrivacyMode(enabled)
         pendingPacketTestSeq = null
+        if (!started) return
         if (client.isConnected()) {
             _state.value = _state.value.copy(
                 status = "Применяем настройки конфиденциальности…",
@@ -159,7 +160,15 @@ class MaxSessionManager(context: Context) {
         }
     }
 
-    init {
+    @Volatile private var started = false
+
+    /** Apply persisted privacy preferences before any network connection is opened. */
+    fun start(minimizeDeviceInfo: Boolean) {
+        if (started) return
+        started = true
+        privacyModeEnabled = minimizeDeviceInfo
+        client.setPrivacyMode(minimizeDeviceInfo)
+
         deviceIdResult.exceptionOrNull()?.let {
             _state.value = _state.value.copy(
                 status = "Защищённое хранилище недоступно",
@@ -168,9 +177,7 @@ class MaxSessionManager(context: Context) {
         } ?: observeClient()
 
         if (deviceIdResult.isSuccess) {
-            scope.launch {
-                restoreSession()
-            }
+            scope.launch { restoreSession() }
         }
     }
 
