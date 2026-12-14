@@ -1,0 +1,42 @@
+package app.pmex.client
+
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.SideEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import app.pmex.client.storage.preferences.PrivacySettingsRepository
+import app.pmex.client.ui.PMEXApp
+import app.pmex.client.ui.theme.PMEXTheme
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private val privacySettings by lazy(LazyThreadSafetyMode.NONE) {
+        PrivacySettingsRepository(applicationContext)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            val blockScreenshots = privacySettings.blockScreenshots
+                .collectAsStateWithLifecycle(initialValue = true)
+            SideEffect {
+                if (blockScreenshots.value) {
+                    window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+            PMEXTheme {
+                PMEXApp(
+                    blockScreenshots = blockScreenshots.value,
+                    onBlockScreenshotsChange = { enabled ->
+                        lifecycleScope.launch { privacySettings.setBlockScreenshots(enabled) }
+                    }
+                )
+            }
+        }
+    }
+}
