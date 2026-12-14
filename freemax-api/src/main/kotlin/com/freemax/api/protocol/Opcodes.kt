@@ -48,6 +48,7 @@ object Opcodes {
     // Messages (verified: 66=delete {chatId,messageIds,forMe}, forwards go via 64+link)
     const val LOAD_MESSAGES = 49
     const val LOAD_MESSAGES_CONTEXT = 51
+    const val GET_MEDIA = 51
     const val DELETE_CHAT = 54
     const val JOIN_CHAT = 57
     const val SEND_MESSAGE = 64
@@ -56,6 +57,7 @@ object Opcodes {
     const val EDIT_MESSAGE = 67
     const val LOAD_MESSAGES_BATCH = 71
     const val SEARCH_MESSAGES = 73
+    const val MSG_SEARCH_GLOBAL = 60
     const val MARK_MESSAGES_READ = 74
     const val GET_MESSAGE = 87
     const val SEARCH_MESSAGES_FULL = 89
@@ -120,6 +122,10 @@ object Opcodes {
     const val LOAD_URL_PREVIEW = 105
 
     // Folders
+    const val STICKER_SYNC = 26
+    const val STICKER_DATA = 27
+    const val STICKER_OBJECTS = 28
+
     const val FOLDER_SYNC = 272
     const val LOAD_FOLDERS = 273
     const val EDIT_FOLDER = 274
