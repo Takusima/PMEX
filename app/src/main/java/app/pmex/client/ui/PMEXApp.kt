@@ -20,6 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -79,6 +84,8 @@ fun PMEXApp(
     var lastName by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var draft by rememberSaveable { mutableStateOf("") }
+    var replyTarget by remember { mutableStateOf<PmexMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<PmexMessage?>(null) }
 
     Scaffold(
         topBar = {
@@ -176,11 +183,35 @@ fun PMEXApp(
                 modifier = Modifier.padding(padding),
                 state = state,
                 draft = draft,
+                replyTarget = replyTarget,
+                editingMessage = editingMessage,
                 onDraftChange = { draft = it },
-                onSend = {
-                    session.sendText(draft)
+                onSend = { replyToId ->
+                    val editing = editingMessage
+                    if (editing != null) session.editMessage(editing, draft)
+                    else session.sendText(draft, replyToId)
+                    draft = ""
+                    replyTarget = null
+                    editingMessage = null
+                },
+                onReply = {
+                    replyTarget = it
+                    editingMessage = null
                     draft = ""
                 },
+                onEdit = {
+                    editingMessage = it
+                    replyTarget = null
+                    draft = it.text
+                },
+                onCancelCompose = {
+                    replyTarget = null
+                    editingMessage = null
+                    draft = ""
+                },
+                onReact = session::reactToMessage,
+                onDelete = session::deleteMessage,
+                onForward = session::forwardMessage,
                 onRefresh = session::retryConnection
             )
             selectedTab == MainTab.SETTINGS -> SettingsScreen(
@@ -592,8 +623,16 @@ private fun ConversationScreen(
     modifier: Modifier,
     state: PmexUiState,
     draft: String,
+    replyTarget: PmexMessage?,
+    editingMessage: PmexMessage?,
     onDraftChange: (String) -> Unit,
-    onSend: () -> Unit,
+    onSend: (Long?) -> Unit,
+    onReply: (PmexMessage) -> Unit,
+    onEdit: (PmexMessage) -> Unit,
+    onCancelCompose: () -> Unit,
+    onReact: (PmexMessage, String) -> Unit,
+    onDelete: (PmexMessage, Boolean) -> Unit,
+    onForward: (PmexMessage, Long) -> Unit,
     onRefresh: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -630,11 +669,35 @@ private fun ConversationScreen(
                 items(state.messages, key = {
                     if (it.id != 0L) "id:${it.id}" else "cid:${it.cid}"
                 }) { message ->
-                    MessageBubble(message)
+                    MessageBubble(
+                        message = message,
+                        chats = state.chats,
+                        activeChatId = state.activeChat?.id,
+                        onReply = onReply,
+                        onEdit = onEdit,
+                        onReact = { emoji -> onReact(message, emoji) },
+                        onDelete = { forAll -> onDelete(message, forAll) },
+                        onForward = { targetChatId -> onForward(message, targetChatId) }
+                    )
                 }
             }
         }
 
+        if (replyTarget != null || editingMessage != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (editingMessage != null) "Редактирование сообщения" else "Ответ: ${replyTarget?.text.orEmpty()}",
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(onClick = onCancelCompose) { Text("Отмена") }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -643,30 +706,46 @@ private fun ConversationScreen(
                 value = draft,
                 onValueChange = onDraftChange,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Сообщение") },
+                placeholder = { Text(if (editingMessage != null) "Изменить сообщение" else "Сообщение") },
                 maxLines = 4,
                 enabled = state.authenticated
             )
             Spacer(Modifier.width(8.dp))
             Button(
-                onClick = onSend,
+                onClick = { onSend(replyTarget?.id) },
                 enabled = state.authenticated && draft.isNotBlank()
             ) {
-                Text("➤")
+                Text(if (editingMessage != null) "✓" else "➤")
             }
         }
     }
 }
 
 @Composable
-private fun MessageBubble(message: PmexMessage) {
+private fun MessageBubble(
+    message: PmexMessage,
+    chats: List<PmexChat>,
+    activeChatId: Long?,
+    onReply: (PmexMessage) -> Unit,
+    onEdit: (PmexMessage) -> Unit,
+    onReact: (String) -> Unit,
+    onDelete: (Boolean) -> Unit,
+    onForward: (Long) -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var menuExpanded by remember(message.id, message.cid) { mutableStateOf(false) }
+    var forwardDialog by remember(message.id, message.cid) { mutableStateOf(false) }
+    val bubbleColor = if (message.outgoing) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceVariant
+
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start
+        horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
+                .fillMaxWidth(0.78f)
                 .clip(
                     RoundedCornerShape(
                         topStart = 18.dp,
@@ -675,10 +754,7 @@ private fun MessageBubble(message: PmexMessage) {
                         bottomEnd = if (message.outgoing) 5.dp else 18.dp
                     )
                 )
-                .background(
-                    if (message.outgoing) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant
-                )
+                .background(bubbleColor)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -695,6 +771,91 @@ private fun MessageBubble(message: PmexMessage) {
                 )
             }
         }
+        Box {
+            IconButton(onClick = { menuExpanded = true }) { Text("⋮") }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                if (message.id > 0L) {
+                    DropdownMenuItem(
+                        text = { Text("Ответить") },
+                        onClick = { menuExpanded = false; onReply(message) }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Копировать") },
+                    onClick = {
+                        clipboard.setText(AnnotatedString(message.text))
+                        menuExpanded = false
+                    }
+                )
+                if (message.outgoing && message.id > 0L) {
+                    DropdownMenuItem(
+                        text = { Text("Редактировать") },
+                        onClick = { menuExpanded = false; onEdit(message) }
+                    )
+                }
+                if (message.id > 0L) {
+                    DropdownMenuItem(
+                        text = { Text("Переслать") },
+                        onClick = { menuExpanded = false; forwardDialog = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("👍 Реакция") },
+                        onClick = { menuExpanded = false; onReact("👍") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("❤️ Реакция") },
+                        onClick = { menuExpanded = false; onReact("❤️") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("😂 Реакция") },
+                        onClick = { menuExpanded = false; onReact("😂") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Удалить у меня") },
+                        onClick = { menuExpanded = false; onDelete(false) }
+                    )
+                    if (message.outgoing) {
+                        DropdownMenuItem(
+                            text = { Text("Удалить у всех") },
+                            onClick = { menuExpanded = false; onDelete(true) }
+                        )
+                    }
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("Удалить черновик") },
+                        onClick = { menuExpanded = false; onDelete(false) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (forwardDialog) {
+        AlertDialog(
+            onDismissRequest = { forwardDialog = false },
+            title = { Text("Переслать в чат") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    chats.filter { it.id != activeChatId }.take(12).forEach { chat ->
+                        TextButton(
+                            onClick = {
+                                forwardDialog = false
+                                onForward(chat.id)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (chats.none { it.id != activeChatId }) {
+                        Text("Нет других чатов для пересылки.")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardDialog = false }) { Text("Закрыть") }
+            }
+        )
     }
 }
 
