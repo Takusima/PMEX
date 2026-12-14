@@ -231,6 +231,8 @@ fun PMEXApp(
                 onLoadMedia = session::loadChatMedia,
                 onRefreshStickers = session::refreshStickers,
                 onSendSticker = session::sendSticker,
+                onRefreshSessions = session::refreshDeviceSessions,
+                onRefreshBlocked = session::refreshBlockedContacts,
                 onLogout = session::logout
             )
             state.screen == PmexScreen.CONVERSATION -> ConversationScreen(
