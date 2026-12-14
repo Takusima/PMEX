@@ -280,6 +280,7 @@ fun PMEXApp(
                 onStopRecording = session::stopVoiceRecordingAndSend,
                 onCancelRecording = session::cancelVoiceRecording,
                 onOpenStickerPicker = { featurePage = MaxFeaturePage.STICKERS },
+                onDismissIncomingCall = session::dismissIncomingCall,
                 onRefresh = session::retryConnection
             )
             selectedTab == MainTab.SETTINGS -> MaxFeatureScreen(
@@ -1003,6 +1004,7 @@ private fun ConversationScreen(
     onStopRecording: () -> Unit,
     onCancelRecording: () -> Unit,
     onOpenStickerPicker: () -> Unit,
+    onDismissIncomingCall: () -> Unit,
     onRefresh: () -> Unit
 ) {
     val microphonePermission = rememberLauncherForActivityResult(
@@ -1060,6 +1062,37 @@ private fun ConversationScreen(
                 modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(10.dp),
                 style = MaterialTheme.typography.labelMedium
             )
+        }
+        if (state.typingUserIds.isNotEmpty()) {
+            Text(
+                "Собеседник печатает…",
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
+        state.incomingCall?.takeIf { it.chatId == state.activeChat?.id }?.let { call ->
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (call.isVideo) "Входящий видеозвонок" else "Входящий аудиозвонок",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            "Приём звонков через WebRTC ещё не подключён.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    TextButton(onClick = onDismissIncomingCall) { Text("Скрыть") }
+                }
+            }
         }
         ErrorText(state.error, Modifier.padding(horizontal = 12.dp))
         if (visibleMessages.isEmpty() && state.loading) {
@@ -1317,6 +1350,28 @@ private fun MessageBubble(
                                 }
                             }
                             if (url != null) Text("Открыть", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+
+            if (message.reactions.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    message.reactions.forEach { reaction ->
+                        Surface(
+                            shape = CircleShape,
+                            color = if (message.myReaction == reaction.emoji)
+                                MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+                        ) {
+                            Text(
+                                "${reaction.emoji} ${reaction.count}",
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelMedium
+                            )
                         }
                     }
                 }
