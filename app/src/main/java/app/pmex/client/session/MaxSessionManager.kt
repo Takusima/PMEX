@@ -1,6 +1,9 @@
 package app.pmex.client.session
 
 import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
 import com.freemax.api.MaxClient
 import com.freemax.api.protocol.MsgPack
@@ -20,7 +23,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.first
 
 enum class PmexScreen {
     PHONE, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
@@ -633,6 +640,162 @@ class MaxSessionManager(context: Context) {
 
     fun clearMessageSearch() {
         _state.value = _state.value.copy(searchResults = emptyList())
+    }
+
+    fun sendFile(uri: Uri) {
+        val chatId = activeChatId ?: return
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(loading = true, error = null)
+        scope.launch {
+            var attachAck: kotlinx.coroutines.Deferred<WsFrame>? = null
+            try {
+                val resolver = appContext.contentResolver
+                val name = queryDisplayName(uri).orEmpty().ifBlank { "attachment.bin" }
+                    .replace("\\", "_")
+                    .replace("/", "_")
+                    .replace("\r", "_")
+                    .replace("\n", "_")
+                    .replace("\"", "_")
+                val size = queryFileSize(uri)
+                require(size in 1..(50L * 1024L * 1024L)) {
+                    "Размер файла должен быть от 1 байта до 50 МБ."
+                }
+                val extension = name.substringAfterLast('.', "bin")
+                    .lowercase().take(12).ifBlank { "bin" }
+                val slot = client.request(
+                    Opcodes.FILE_UPLOAD_SLOT,
+                    mapOf("name" to name, "size" to size, "ext" to extension, "count" to 1),
+                    timeoutMs = 15000
+                )?.payload ?: error("MAX не выдал ссылку для загрузки файла.")
+                val info = (slot["info"] as? List<*>)?.firstOrNull() as? Map<*, *>
+                    ?: error("MAX вернул неверный ответ загрузки файла.")
+                val uploadUrl = info["url"]?.toString().orEmpty()
+                val fileId = info["fileId"]?.toString().orEmpty()
+                val token = info["token"]?.toString().orEmpty()
+                require(fileId.isNotBlank() && token.isNotBlank()) {
+                    "MAX не вернул идентификатор или токен файла."
+                }
+                attachAck = scope.async {
+                    withTimeout(30000) {
+                        client.frames.first {
+                            it.opcode == Opcodes.NOTIF_ATTACH && it.cmd == 0
+                        }
+                    }
+                }
+                uploadFile(uri, uploadUrl, name, size)
+                attachAck.await()
+                client.sendMessage(
+                    chatId = chatId,
+                    text = "",
+                    postId = System.currentTimeMillis(),
+                    attaches = listOf(
+                        mapOf(
+                            "_type" to "FILE",
+                            "fileId" to fileId,
+                            "token" to token,
+                            "name" to name,
+                            "size" to size
+                        )
+                    )
+                )
+                _state.value = _state.value.copy(loading = false, error = null)
+            } catch (error: Exception) {
+                attachAck?.cancel()
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = error.message ?: "Не удалось отправить файл."
+                )
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        var cursor: Cursor? = null
+        return try {
+            cursor = appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )
+            if (cursor?.moveToFirst() == true) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index) else null
+            } else null
+        } finally {
+            cursor?.close()
+        }
+    }
+
+    private fun queryFileSize(uri: Uri): Long {
+        val resolver = appContext.contentResolver
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (index >= 0 && !cursor.isNull(index)) {
+                    cursor.getLong(index).takeIf { it > 0L }?.let { return it }
+                }
+            }
+        }
+        return resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            ?: throw IllegalArgumentException("Не удалось определить размер файла.")
+    }
+
+    private fun uploadFile(uri: Uri, uploadUrl: String, name: String, size: Long) {
+        val url = URL(uploadUrl)
+        require(
+            url.protocol.equals("https", true) &&
+                (url.host.equals("oneme.ru", true) || url.host.endsWith(".oneme.ru", true))
+        ) { "MAX вернул недоверенный адрес загрузки." }
+
+        val boundary = "PMEX-${UUID.randomUUID()}"
+        val safeName = name.replace("\"", "_")
+        val prefix = (
+            "--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"file\"; filename=\"$safeName\"\r\n" +
+                "Content-Type: application/octet-stream\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val connection = url.openConnection() as? HttpURLConnection
+            ?: throw IllegalArgumentException("Неверный URL загрузки.")
+        try {
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.useCaches = false
+            connection.connectTimeout = 15000
+            connection.readTimeout = 30000
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            connection.setRequestProperty("Accept", "*/*")
+            connection.setChunkedStreamingMode(64 * 1024)
+            connection.outputStream.use { output ->
+                output.write(prefix)
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= size) { "Размер файла изменился во время загрузки." }
+                        output.write(buffer, 0, count)
+                    }
+                    require(total == size) { "Файл был прочитан не полностью." }
+                } ?: throw IllegalArgumentException("Не удалось открыть выбранный файл.")
+                output.write(suffix)
+                output.flush()
+            }
+            val statusCode = connection.responseCode
+            if (statusCode !in 200..299) {
+                throw IllegalStateException("Сервер MAX отклонил загрузку файла: HTTP $statusCode.")
+            }
+        } finally {
+            connection.disconnect()
+        }
     }
 
     fun sendText(text: String, replyToId: Long? = null) {
