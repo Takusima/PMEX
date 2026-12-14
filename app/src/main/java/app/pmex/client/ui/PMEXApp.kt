@@ -52,6 +52,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -81,6 +82,7 @@ import app.pmex.client.session.MaxSessionManager
 import app.pmex.client.session.PmexChat
 import app.pmex.client.session.PmexContact
 import app.pmex.client.session.PmexCallRecord
+import app.pmex.client.session.PmexAttachment
 import app.pmex.client.session.PmexMessage
 import app.pmex.client.session.PmexScreen
 import app.pmex.client.session.PmexUiState
@@ -293,6 +295,8 @@ fun PMEXApp(
                 onLoadMedia = session::loadChatMedia,
                 onRefreshStickers = session::refreshStickers,
                 onSendSticker = session::sendSticker,
+                onRefreshSessions = session::refreshDeviceSessions,
+                onRefreshBlocked = session::refreshBlockedContacts,
                 onLogout = session::logout
             )
             selectedTab == MainTab.DIGITAL_ID -> MaxFeatureScreen(
@@ -455,7 +459,7 @@ private fun QrLoginScreen(
                 contentDescription = "QR-код авторизации MAX",
                 modifier = Modifier.size(260.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White)
+                    .background(Color.WHITE)
                     .padding(8.dp)
             )
         } else {
