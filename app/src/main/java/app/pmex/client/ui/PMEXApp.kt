@@ -1,5 +1,6 @@
 package app.pmex.client.ui
 
+import android.Manifest
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -250,6 +251,9 @@ fun PMEXApp(
                 onSearch = session::searchMessages,
                 onClearSearch = session::clearMessageSearch,
                 onAttach = session::sendFile,
+                onStartRecording = session::startVoiceRecording,
+                onStopRecording = session::stopVoiceRecordingAndSend,
+                onCancelRecording = session::cancelVoiceRecording,
                 onRefresh = session::retryConnection
             )
             selectedTab == MainTab.SETTINGS -> MaxFeatureScreen(
@@ -890,8 +894,15 @@ private fun ConversationScreen(
     onSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
     onAttach: (Uri) -> Unit,
+    onStartRecording: () -> Unit,
+    onStopRecording: () -> Unit,
+    onCancelRecording: () -> Unit,
     onRefresh: () -> Unit
 ) {
+    val microphonePermission = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted -> if (granted) onStartRecording() }
+    )
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
         onResult = { uri -> uri?.let(onAttach) }
@@ -1003,11 +1014,26 @@ private fun ConversationScreen(
         ) {
             IconButton(
                 onClick = { filePicker.launch(arrayOf("*/*")) },
-                enabled = state.authenticated
+                enabled = state.authenticated && !state.isRecordingVoice
             ) {
                 Text("＋", style = MaterialTheme.typography.titleLarge)
             }
-            OutlinedTextField(
+            if (state.isRecordingVoice) {
+                Text(
+                    "Запись аудио…",
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.error
+                )
+                TextButton(onClick = onCancelRecording) { Text("Отмена") }
+                Button(onClick = onStopRecording) { Text("Отправить") }
+            } else {
+                IconButton(
+                    onClick = { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) },
+                    enabled = state.authenticated && !state.loading
+                ) {
+                    Text("●", color = MaterialTheme.colorScheme.error)
+                }
+                OutlinedTextField(
                 value = draft,
                 onValueChange = onDraftChange,
                 modifier = Modifier.weight(1f),
@@ -1016,11 +1042,12 @@ private fun ConversationScreen(
                 enabled = state.authenticated
             )
             Spacer(Modifier.width(8.dp))
-            Button(
-                onClick = { onSend(replyTarget?.id) },
-                enabled = state.authenticated && draft.isNotBlank()
-            ) {
-                Text(if (editingMessage != null) "✓" else "➤")
+                Button(
+                    onClick = { onSend(replyTarget?.id) },
+                    enabled = state.authenticated && draft.isNotBlank() && !state.loading
+                ) {
+                    Text(if (editingMessage != null) "✓" else "➤")
+                }
             }
         }
     }
