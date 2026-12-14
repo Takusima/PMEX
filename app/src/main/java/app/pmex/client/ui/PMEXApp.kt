@@ -247,7 +247,10 @@ fun PMEXApp(
                 draft = draft,
                 replyTarget = replyTarget,
                 editingMessage = editingMessage,
-                onDraftChange = { draft = it },
+                onDraftChange = {
+                    draft = it
+                    if (it.isNotBlank()) session.sendTyping()
+                },
                 onSend = { replyToId ->
                     val editing = editingMessage
                     if (editing != null) session.editMessage(editing, draft)
