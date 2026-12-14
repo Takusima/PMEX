@@ -39,7 +39,43 @@ data class PmexChat(
     val preview: String,
     val lastEventTime: Long,
     val unreadCount: Int,
-    val participantIds: List<Long> = emptyList()
+    val participantIds: List<Long> = emptyList(),
+    val type: String = "DIALOG",
+    val status: String = "ACTIVE",
+    val ownerId: Long = 0L,
+    val access: String = "PRIVATE",
+    val description: String = "",
+    val avatarUrl: String? = null,
+    val participantCount: Int = 0,
+    val admins: List<Long> = emptyList()
+)
+
+data class PmexProfile(
+    val id: Long,
+    val displayName: String,
+    val firstName: String,
+    val lastName: String,
+    val phone: String,
+    val about: String,
+    val avatarUrl: String?
+)
+
+data class PmexFolder(
+    val id: String,
+    val title: String,
+    val filters: List<Int>,
+    val includedChatIds: List<Long>,
+    val updateTime: Long
+)
+
+data class PmexAttachment(
+    val type: String,
+    val url: String? = null,
+    val name: String? = null,
+    val size: Long = 0L,
+    val token: String? = null,
+    val mediaId: Long = 0L,
+    val durationMs: Long = 0L
 )
 
 data class PmexContact(
@@ -69,7 +105,10 @@ data class PmexMessage(
     val text: String,
     val time: Long,
     val outgoing: Boolean,
-    val pending: Boolean = false
+    val pending: Boolean = false,
+    val attachments: List<PmexAttachment> = emptyList(),
+    val edited: Boolean = false,
+    val replyToId: Long? = null
 )
 
 data class PmexUiState(
@@ -81,6 +120,9 @@ data class PmexUiState(
     val error: String? = null,
     val chats: List<PmexChat> = emptyList(),
     val contacts: List<PmexContact> = emptyList(),
+    val profile: PmexProfile? = null,
+    val folders: List<PmexFolder> = emptyList(),
+    val foldersLoading: Boolean = false,
     val calls: List<PmexCallRecord> = emptyList(),
     val callsLoading: Boolean = false,
     val activeChat: PmexChat? = null,
@@ -273,20 +315,24 @@ class MaxSessionManager(context: Context) {
             Opcodes.AUTH -> handleVerifyResponse(payload)
             Opcodes.REGISTER, Opcodes.LOGIN_PASSWORD -> handleTokenResponse(payload)
             Opcodes.AUTH_SYNC, Opcodes.LOAD_CHATS, Opcodes.LOAD_MORE_CHATS -> {
-                if (payload.containsKey("profile")) {
-                    val profile = payload["profile"] as? Map<*, *>
-                    val contact = profile?.get("contact") as? Map<*, *>
-                    val id = asLong(contact?.get("id"))
-                    if (id > 0L && _state.value.viewerId == 0L) {
-                        _state.value = _state.value.copy(viewerId = id)
+                val profileData = payload["profile"] as? Map<*, *>
+                if (profileData != null) {
+                    val parsedProfile = parseProfile(profileData)
+                    val viewerId = parsedProfile?.id ?: _state.value.viewerId
+                    _state.value = _state.value.copy(
+                        profile = parsedProfile ?: _state.value.profile,
+                        viewerId = viewerId
+                    )
+                    if (viewerId > 0L) {
                         scope.launch {
-                            runCatching { metadataStore.saveViewerId(id) }
+                            runCatching { metadataStore.saveViewerId(viewerId) }
                         }
                     }
                 }
-                handleChatsPayload(payload)
+                if (payload["chats"] is List<*>) handleChatsPayload(payload)
             }
             Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
+            Opcodes.FOLDER_SYNC -> handleFoldersPayload(payload)
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
@@ -415,6 +461,37 @@ class MaxSessionManager(context: Context) {
         }
     }
 
+    private fun parseProfile(profile: Map<*, *>): PmexProfile? {
+        val contact = profile["contact"] as? Map<*, *> ?: profile
+        val id = asLong(contact["id"])
+        if (id <= 0L) return null
+        val names = contact["names"] as? List<*>
+        val parsedNames = names.orEmpty().mapNotNull { item ->
+            val field = item as? Map<*, *> ?: return@mapNotNull null
+            val name = field["name"]?.toString()?.trim().orEmpty()
+            if (name.isBlank()) null else field["type"]?.toString().orEmpty() to name
+        }
+        val firstName = parsedNames.firstOrNull { it.first == "FIRST_NAME" }?.second
+            ?: parsedNames.firstOrNull { it.first == "FULL_NAME" }?.second?.substringBefore(" ").orEmpty()
+        val lastName = parsedNames.firstOrNull { it.first == "LAST_NAME" }?.second
+            ?: parsedNames.firstOrNull { it.first == "FULL_NAME" }?.second?.substringAfter(" ", "").orEmpty()
+        val displayName = parsedNames.firstOrNull { it.first == "FULL_NAME" }?.second
+            ?: listOf(firstName, lastName).filter { it.isNotBlank() }.joinToString(" ")
+        val phone = (contact["phones"] as? List<*>)?.firstNotNullOfOrNull { item ->
+            (item as? Map<*, *>)?.get("number")?.toString()?.takeIf { it.isNotBlank() }
+        }.orEmpty()
+        val picture = contact["picture"] as? Map<*, *>
+        return PmexProfile(
+            id = id,
+            displayName = displayName.ifBlank { "Пользователь $id" },
+            firstName = firstName,
+            lastName = lastName,
+            phone = phone,
+            about = contact["about"]?.toString().orEmpty(),
+            avatarUrl = picture?.get("url")?.toString()?.takeIf { it.startsWith("https://") }
+        )
+    }
+
     private fun handleChatsPayload(payload: Map<String, Any?>) {
         val rawChats = payload["chats"] as? List<*> ?: return
         val chats = rawChats.mapNotNull { item -> parseChat(item as? Map<*, *> ?: return@mapNotNull null) }
@@ -455,13 +532,25 @@ class MaxSessionManager(context: Context) {
         val participantIds = participants?.keys?.mapNotNull {
             it.toString().toLongOrNull()
         }.orEmpty()
+        val picture = map["picture"] as? Map<*, *>
+        val admins = (map["admins"] as? List<*>)?.mapNotNull { it.toString().toLongOrNull() }.orEmpty()
         return PmexChat(
             id = id,
             title = title,
             preview = preview,
             lastEventTime = asLong(map["lastEventTime"]),
             unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0),
-            participantIds = participantIds
+            participantIds = participantIds,
+            type = map["type"]?.toString() ?: "DIALOG",
+            status = map["status"]?.toString() ?: "ACTIVE",
+            ownerId = asLong(map["owner"]),
+            access = map["access"]?.toString() ?: "PRIVATE",
+            description = map["description"]?.toString().orEmpty(),
+            avatarUrl = (
+                picture?.get("url") ?: map["baseIconUrl"] ?: map["baseRawIconUrl"]
+            )?.toString()?.takeIf { it.startsWith("https://") },
+            participantCount = asLong(map["participantsCount"]).toInt().coerceAtLeast(0),
+            admins = admins
         )
     }
 
@@ -593,12 +682,28 @@ class MaxSessionManager(context: Context) {
         val cid = asLong(map["cid"])
         if (id == 0L && mid == 0L && cid == 0L) return null
         val senderId = asLong(map["userId"] ?: map["sender"])
-        val attaches = map["attaches"] as? List<*>
+        val attaches = map["attaches"] as? List<*> ?: emptyList<Any?>()
+        val parsedAttachments = attaches.mapNotNull { item ->
+            val attach = item as? Map<*, *> ?: return@mapNotNull null
+            val type = attach["_type"]?.toString() ?: return@mapNotNull null
+            val mediaUrl = listOf("fileUrl", "url", "previewUrl", "previewData", "downloadUrl")
+                .firstNotNullOfOrNull { key -> attach[key]?.toString()?.takeIf { it.startsWith("https://") } }
+            PmexAttachment(
+                type = type,
+                url = mediaUrl,
+                name = (attach["fileName"] ?: attach["name"])?.toString(),
+                size = asLong(attach["fileSize"] ?: attach["size"]).coerceAtLeast(0L),
+                token = attach["token"]?.toString(),
+                mediaId = asLong(attach["fileId"] ?: attach["audioId"] ?: attach["videoId"]),
+                durationMs = asLong(attach["duration"]).coerceAtLeast(0L)
+            )
+        }
         val text = map["text"]?.toString()?.takeIf { it.isNotBlank() }
-            ?: if (!attaches.isNullOrEmpty()) "Вложение" else ""
-        if (text.isBlank()) return null
+            ?: if (parsedAttachments.isNotEmpty()) "Вложение" else ""
+        if (text.isBlank() && parsedAttachments.isEmpty()) return null
         val actualChatId = asLong(map["chatId"]).takeIf { it != 0L } ?: chatId
         val viewerId = _state.value.viewerId
+        val link = map["link"] as? Map<*, *>
         return PmexMessage(
             id = if (id != 0L) id else mid,
             cid = cid,
@@ -606,7 +711,10 @@ class MaxSessionManager(context: Context) {
             senderId = senderId,
             text = text,
             time = asLong(map["time"]).takeIf { it > 0L } ?: System.currentTimeMillis(),
-            outgoing = senderId == 0L || senderId == viewerId
+            outgoing = senderId == 0L || senderId == viewerId,
+            attachments = parsedAttachments,
+            edited = map["status"]?.toString() == "EDITED",
+            replyToId = asLong(link?.get("messageId")).takeIf { it > 0L }
         )
     }
 
@@ -961,6 +1069,86 @@ class MaxSessionManager(context: Context) {
                 )
             }
         }
+    }
+
+    fun saveProfile(firstName: String, lastName: String) {
+        val first = firstName.trim()
+        if (first.isBlank()) {
+            setError("Имя не может быть пустым.")
+            return
+        }
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(loading = true, error = null)
+        client.updateProfile(firstName = first, lastName = lastName.trim())
+        _state.value.profile?.let { profile ->
+            _state.value = _state.value.copy(
+                profile = profile.copy(
+                    firstName = first,
+                    lastName = lastName.trim(),
+                    displayName = listOf(first, lastName.trim()).filter { it.isNotBlank() }.joinToString(" ")
+                ),
+                loading = false
+            )
+        }
+    }
+
+    fun refreshFolders() {
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(foldersLoading = true, error = null)
+        scope.launch {
+            val frame = client.request(
+                Opcodes.FOLDER_SYNC,
+                mapOf("chatId" to MsgPack.BigInt(0L), "folderSync" to 0),
+                timeoutMs = 12000
+            )
+            if (frame?.cmd == 1 && frame.payload != null) {
+                handleFoldersPayload(frame.payload)
+            } else {
+                _state.value = _state.value.copy(
+                    foldersLoading = false,
+                    error = "Не удалось получить папки чатов."
+                )
+            }
+        }
+    }
+
+    private fun handleFoldersPayload(payload: Map<String, Any?>) {
+        val rawFolders = payload["folders"] as? List<*> ?: emptyList<Any?>()
+        val folders = rawFolders.mapNotNull { raw ->
+            val folder = raw as? Map<*, *> ?: return@mapNotNull null
+            val id = folder["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            PmexFolder(
+                id = id,
+                title = folder["title"]?.toString()?.ifBlank { "Папка" } ?: "Папка",
+                filters = (folder["filters"] as? List<*>)?.mapNotNull { it.toString().toIntOrNull() }.orEmpty(),
+                includedChatIds = (folder["include"] as? List<*>)?.mapNotNull { it.toString().toLongOrNull() }.orEmpty(),
+                updateTime = asLong(folder["updateTime"])
+            )
+        }
+        _state.value = _state.value.copy(folders = folders, foldersLoading = false)
+    }
+
+    fun showChat(chat: PmexChat, visible: Boolean) {
+        if (!client.isAuthed()) return
+        client.sendRaw(
+            Opcodes.SHOW_HIDE_CHAT,
+            mapOf("chatId" to MsgPack.BigInt(chat.id), "show" to visible)
+        )
+        _state.value = _state.value.copy(
+            chats = if (visible) _state.value.chats else _state.value.chats.filterNot { it.id == chat.id }
+        )
+    }
+
+    fun loadChatMembers(chat: PmexChat) {
+        if (!client.isAuthed()) return
+        client.loadMembers(chat.id)
+        client.loadContacts(chat.participantIds)
     }
 
     fun refreshChats() {
