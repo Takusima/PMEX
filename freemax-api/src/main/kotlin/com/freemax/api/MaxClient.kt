@@ -265,6 +265,16 @@ class MaxClient(
         return seq
     }
 
+    fun unsubscribeChat(chatId: Long): Int {
+        val seq = nextSeq()
+        val payload = mapOf(
+            "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
+            "subscribe" to false
+        )
+        webSocket.sendRequest(seq, Opcodes.SUBSCRIBE_UNSUBSCRIBE, payload)
+        return seq
+    }
+
     fun getChatInfo(chatId: Long): Int {
         val seq = nextSeq()
         val payload = mapOf("chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId))
