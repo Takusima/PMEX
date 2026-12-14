@@ -213,6 +213,7 @@ fun PMEXApp(
                 onLoadMembers = {
                     state.activeChat?.let(session::loadChatMembers)
                 },
+                onLoadMedia = session::loadChatMedia,
                 onLogout = session::logout
             )
             state.screen == PmexScreen.CONVERSATION -> ConversationScreen(
@@ -263,6 +264,7 @@ fun PMEXApp(
                 onSaveProfile = session::saveProfile,
                 onRefreshFolders = session::refreshFolders,
                 onLoadMembers = { state.activeChat?.let(session::loadChatMembers) },
+                onLoadMedia = session::loadChatMedia,
                 onLogout = session::logout
             )
             selectedTab == MainTab.DIGITAL_ID -> MaxFeatureScreen(
