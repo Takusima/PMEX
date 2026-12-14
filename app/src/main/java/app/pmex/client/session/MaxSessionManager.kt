@@ -55,7 +55,6 @@ data class PmexUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val chats: List<PmexChat> = emptyList(),
-    val chatSearchResults: List<PmexChat> = emptyList(),
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
     val searchResults: List<PmexMessage> = emptyList(),
@@ -264,7 +263,6 @@ class MaxSessionManager(context: Context) {
                 }
                 handleChatsPayload(payload)
             }
-            Opcodes.SEARCH_CHATS -> handleChatSearchPayload(payload)
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
@@ -410,18 +408,6 @@ class MaxSessionManager(context: Context) {
         )
     }
 
-    private fun handleChatSearchPayload(payload: Map<String, Any?>) {
-        val rawChats = payload["chats"] as? List<*> ?: return
-        val chats = rawChats.mapNotNull { item ->
-            parseChat(item as? Map<*, *> ?: return@mapNotNull null)
-        }.distinctBy { it.id }
-        _state.value = _state.value.copy(
-            chatSearchResults = chats,
-            loading = false,
-            error = null
-        )
-    }
-
     private fun parseChat(map: Map<*, *>): PmexChat? {
         if (!map.containsKey("id") && !map.containsKey("cid")) return null
         val id = asLong(map["id"]).takeIf { map.containsKey("id") } ?: asLong(map["cid"])
@@ -492,9 +478,11 @@ class MaxSessionManager(context: Context) {
 
     private fun handleSearchMessagesPayload(payload: Map<String, Any?>) {
         val chatId = activeChatId ?: return
-        val rawMessages = payload["messages"] as? List<*> ?: return
-        val parsed = rawMessages.mapNotNull {
-            parseMessage(it as? Map<*, *> ?: return@mapNotNull null, chatId)
+        val rawResults = payload["result"] as? List<*> ?: emptyList<Any?>()
+        val parsed = rawResults.mapNotNull { item ->
+            val result = item as? Map<*, *> ?: return@mapNotNull null
+            val message = result["message"] as? Map<*, *> ?: result
+            parseMessage(message, chatId)
         }.sortedByDescending { it.time }
         _state.value = _state.value.copy(
             searchResults = parsed,
@@ -625,14 +613,16 @@ class MaxSessionManager(context: Context) {
         )
     }
 
-    fun deleteMessage(message: PmexMessage, forAll: Boolean) {
+    fun deleteMessage(message: PmexMessage) {
         val chatId = activeChatId ?: return
         if (!client.isAuthed()) {
             setError("Нет активного соединения с MAX.")
             return
         }
+        // Delete only for the current user. The server's forMe=false path
+        // has a documented cascade-delete hazard when CHAT_ACTIVITY was used.
         if (message.id > 0L) {
-            client.deleteMessages(chatId, listOf(message.id), forAll)
+            client.deleteMessages(chatId, listOf(message.id), forAll = false)
         }
         _state.value = _state.value.copy(
             messages = _state.value.messages.filterNot {
@@ -676,24 +666,6 @@ class MaxSessionManager(context: Context) {
                 )
             }
         }
-    }
-
-    fun searchChats(query: String) {
-        val value = query.trim()
-        if (value.isBlank()) {
-            clearChatSearch()
-            return
-        }
-        if (!client.isAuthed()) {
-            setError("Нет активного соединения с MAX.")
-            return
-        }
-        _state.value = _state.value.copy(chatSearchResults = emptyList(), loading = true, error = null)
-        client.searchChats(value)
-    }
-
-    fun clearChatSearch() {
-        _state.value = _state.value.copy(chatSearchResults = emptyList())
     }
 
     fun refreshChats() {
