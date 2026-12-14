@@ -33,7 +33,15 @@ data class PmexChat(
     val title: String,
     val preview: String,
     val lastEventTime: Long,
-    val unreadCount: Int
+    val unreadCount: Int,
+    val participantIds: List<Long> = emptyList()
+)
+
+data class PmexContact(
+    val id: Long,
+    val name: String,
+    val about: String,
+    val avatarUrl: String?
 )
 
 data class PmexMessage(
@@ -55,6 +63,7 @@ data class PmexUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val chats: List<PmexChat> = emptyList(),
+    val contacts: List<PmexContact> = emptyList(),
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
     val searchResults: List<PmexMessage> = emptyList(),
@@ -263,6 +272,8 @@ class MaxSessionManager(context: Context) {
                 }
                 handleChatsPayload(payload)
             }
+            Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
+            Opcodes.CONTACTS_PRESENCE -> handlePresencePayload(payload)
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
@@ -406,6 +417,7 @@ class MaxSessionManager(context: Context) {
             },
             error = null
         )
+        loadContactsFromKnownChats(chats)
     }
 
     private fun parseChat(map: Map<*, *>): PmexChat? {
@@ -426,13 +438,66 @@ class MaxSessionManager(context: Context) {
             } else {
                 map["description"]?.toString().orEmpty()
             }
+        val participants = map["participants"] as? Map<*, *>
+        val participantIds = participants?.keys?.mapNotNull {
+            it.toString().toLongOrNull()
+        }.orEmpty()
         return PmexChat(
             id = id,
             title = title,
             preview = preview,
             lastEventTime = asLong(map["lastEventTime"]),
-            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0)
+            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0),
+            participantIds = participantIds
         )
+    }
+
+    private fun loadContactsFromKnownChats(chats: List<PmexChat>) {
+        val ids = chats.asSequence()
+            .flatMap { it.participantIds.asSequence() }
+            .filter { it > 0L && it != _state.value.viewerId }
+            .distinct()
+            .take(500)
+            .toList()
+        if (ids.isNotEmpty() && client.isAuthed()) {
+            client.loadContacts(ids)
+            client.loadPresence(ids)
+        }
+    }
+
+    fun refreshContacts() {
+        loadContactsFromKnownChats(_state.value.chats)
+    }
+
+    private fun handleContactsPayload(payload: Map<String, Any?>) {
+        val rawContacts = payload["contacts"] as? List<*> ?: return
+        val contacts = rawContacts.mapNotNull { item ->
+            val contact = item as? Map<*, *> ?: return@mapNotNull null
+            val id = asLong(contact["id"])
+            if (id <= 0L) return@mapNotNull null
+            val names = contact["names"] as? List<*>
+            val name = names.orEmpty().mapNotNull { entry ->
+                val field = entry as? Map<*, *> ?: return@mapNotNull null
+                val value = field["name"]?.toString()?.trim().orEmpty()
+                if (value.isBlank()) null else field["type"]?.toString() to value
+            }.let { values ->
+                values.firstOrNull { it.first == "FULL_NAME" }?.second
+                    ?: values.joinToString(" ") { it.second }.ifBlank { "Пользователь $id" }
+            }
+            val picture = contact["picture"] as? Map<*, *>
+            PmexContact(
+                id = id,
+                name = name,
+                about = contact["about"]?.toString().orEmpty(),
+                avatarUrl = picture?.get("url")?.toString()?.takeIf { it.startsWith("https://") }
+            )
+        }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+        _state.value = _state.value.copy(contacts = contacts)
+    }
+
+    private fun handlePresencePayload(payload: Map<String, Any?>) {
+        // MAX presence is currently retained as timestamps only in the protocol.
+        // Contact rows show profile data without guessing online state.
     }
 
     fun openChat(chat: PmexChat) {
@@ -520,7 +585,7 @@ class MaxSessionManager(context: Context) {
         val mid = asLong(map["mid"])
         val cid = asLong(map["cid"])
         if (id == 0L && mid == 0L && cid == 0L) return null
-        val senderId = asLong(map["userId"])
+        val senderId = asLong(map["userId"] ?: map["sender"])
         val attaches = map["attaches"] as? List<*>
         val text = map["text"]?.toString()?.takeIf { it.isNotBlank() }
             ?: if (!attaches.isNullOrEmpty()) "Вложение" else ""
