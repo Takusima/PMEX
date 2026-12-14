@@ -57,6 +57,7 @@ data class PmexUiState(
     val chats: List<PmexChat> = emptyList(),
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
+    val searchResults: List<PmexMessage> = emptyList(),
     val viewerId: Long = 0L
 )
 
@@ -263,6 +264,7 @@ class MaxSessionManager(context: Context) {
                 handleChatsPayload(payload)
             }
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
+            Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
         }
     }
@@ -474,6 +476,19 @@ class MaxSessionManager(context: Context) {
         )
     }
 
+    private fun handleSearchMessagesPayload(payload: Map<String, Any?>) {
+        val chatId = activeChatId ?: return
+        val rawMessages = payload["messages"] as? List<*> ?: return
+        val parsed = rawMessages.mapNotNull {
+            parseMessage(it as? Map<*, *> ?: return@mapNotNull null, chatId)
+        }.sortedByDescending { it.time }
+        _state.value = _state.value.copy(
+            searchResults = parsed,
+            loading = false,
+            error = null
+        )
+    }
+
     private fun handleMessagePush(payload: Map<String, Any?>) {
         val chatId = asLong(payload["chatId"])
         val rawMessage = payload["message"] as? Map<*, *> ?: payload
@@ -532,6 +547,25 @@ class MaxSessionManager(context: Context) {
             merged[key] = message
         }
         return merged.values.sortedBy { it.time }
+    }
+
+    fun searchMessages(query: String) {
+        val chatId = activeChatId ?: return
+        val value = query.trim()
+        if (value.isBlank()) {
+            clearMessageSearch()
+            return
+        }
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(searchResults = emptyList(), loading = true, error = null)
+        client.searchMessages(chatId, value)
+    }
+
+    fun clearMessageSearch() {
+        _state.value = _state.value.copy(searchResults = emptyList())
     }
 
     fun sendText(text: String, replyToId: Long? = null) {
