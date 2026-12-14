@@ -1122,8 +1122,9 @@ class MaxSessionManager(context: Context) {
                 mapOf("chatId" to MsgPack.BigInt(0L), "folderSync" to 0),
                 timeoutMs = 12000
             )
-            if (frame?.cmd == 1 && frame.payload != null) {
-                handleFoldersPayload(frame.payload)
+            val responsePayload = frame?.payload
+            if (frame?.cmd == 1 && responsePayload != null) {
+                handleFoldersPayload(responsePayload)
             } else {
                 _state.value = _state.value.copy(
                     foldersLoading = false,
