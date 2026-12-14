@@ -1,11 +1,14 @@
 package app.pmex.client.ui
 
 import android.Manifest
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +68,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import java.text.DateFormat
 import java.util.Date
 import app.pmex.client.session.MaxSessionManager
@@ -175,7 +180,16 @@ fun PMEXApp(
                 loading = state.loading,
                 error = state.error,
                 onRequestCode = { session.requestCode(phone) },
+                onQrLogin = session::beginQrLogin,
                 onRetry = session::retryConnection
+            )
+            state.screen == PmexScreen.QR -> QrLoginScreen(
+                modifier = Modifier.padding(padding),
+                qrLink = state.qrLink,
+                expiresAt = state.qrExpiresAt,
+                pollingIntervalMs = state.qrPollingIntervalMs,
+                error = state.error,
+                onCancel = session::cancelQrLogin
             )
             state.screen == PmexScreen.CODE -> CodeScreen(
                 modifier = Modifier.padding(padding),
@@ -318,6 +332,7 @@ private fun PhoneScreen(
     loading: Boolean,
     error: String?,
     onRequestCode: () -> Unit,
+    onQrLogin: () -> Unit,
     onRetry: () -> Unit
 ) {
     Column(
@@ -361,6 +376,13 @@ private fun PhoneScreen(
             if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             else Text("Продолжить")
         }
+        TextButton(
+            onClick = onQrLogin,
+            enabled = connected && !loading,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Войти по QR-коду")
+        }
         if (!connected) {
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -380,6 +402,70 @@ private fun PhoneScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun QrLoginScreen(
+    modifier: Modifier,
+    qrLink: String?,
+    expiresAt: Long,
+    pollingIntervalMs: Long,
+    error: String?,
+    onCancel: () -> Unit
+) {
+    val bitmap = remember(qrLink) {
+        runCatching {
+            val value = qrLink ?: error("QR link is missing")
+            val matrix = QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, 640, 640)
+            val pixels = IntArray(640 * 640)
+            for (y in 0 until 640) {
+                for (x in 0 until 640) {
+                    pixels[y * 640 + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
+                }
+            }
+            Bitmap.createBitmap(pixels, 640, 640, Bitmap.Config.ARGB_8888)
+        }.getOrNull()
+    }
+    Column(
+        modifier = modifier.fillMaxSize().padding(24.dp).verticalScroll(rememberScrollState()),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("Вход по QR-коду", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Откройте MAX на телефоне и отсканируйте этот QR-код.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(18.dp))
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = "QR-код авторизации MAX",
+                modifier = Modifier.size(260.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Color.White)
+                    .padding(8.dp)
+            )
+        } else {
+            Text("Не удалось построить QR-код.", color = MaterialTheme.colorScheme.error)
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "Ожидаем подтверждение… Проверка каждые ${(pollingIntervalMs / 1000.0).let { String.format("%.1f", it) }} сек.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+        if (expiresAt > 0L) {
+            Text(
+                "QR-код действителен до ${DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(expiresAt))}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        ErrorText(error)
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = onCancel) { Text("Назад") }
     }
 }
 
