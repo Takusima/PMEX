@@ -806,9 +806,10 @@ class MaxSessionManager(context: Context) {
                 output.write(suffix)
                 output.flush()
             }
-            responseStatus = connection.responseCode
-            if (responseStatus !in 200..299) {
-                throw IllegalStateException("Сервер MAX отклонил загрузку файла: HTTP $responseStatus.")
+            val statusCode = connection.responseCode
+            responseStatus = statusCode
+            if (statusCode !in 200..299) {
+                throw IllegalStateException("Сервер MAX отклонил загрузку файла: HTTP $statusCode.")
             }
         } finally {
             recordNetworkAudit(
@@ -1056,6 +1057,10 @@ class MaxSessionManager(context: Context) {
             result = result or -0x100000000L
         }
         return result
+    }
+
+    private companion object {
+        const val MAX_NETWORK_AUDIT_ENTRIES = 200
     }
 }
 
