@@ -47,6 +47,8 @@ fun MaxFeatureScreen(
     onLoadMedia: () -> Unit,
     onRefreshStickers: () -> Unit,
     onSendSticker: (PmexSticker) -> Unit,
+    onRefreshSessions: () -> Unit,
+    onRefreshBlocked: () -> Unit,
     onLogout: () -> Unit
 ) {
     when (page) {
@@ -54,6 +56,9 @@ fun MaxFeatureScreen(
         MaxFeaturePage.PROFILE_EDIT -> ProfileEditPage(state, onSaveProfile)
         MaxFeaturePage.DIGITAL_ID -> DigitalIdPage(state)
         MaxFeaturePage.SETTINGS_LIST -> SettingsListPage(onNavigate)
+        MaxFeaturePage.SETTINGS_DEVICES -> DeviceSessionsPage(state, onRefreshSessions)
+        MaxFeaturePage.SETTINGS_BLOCKED -> BlockedContactsPage(state, onRefreshBlocked)
+        MaxFeaturePage.SETTINGS_PRIVACY -> PrivacyFeaturePage(onNavigate)
         MaxFeaturePage.FOLDERS -> FoldersPage(state, onRefreshFolders)
         MaxFeaturePage.CHAT_PROFILE -> ChatProfilePage(state, onNavigate, onLoadMembers)
         MaxFeaturePage.CHAT_MEMBERS, MaxFeaturePage.CHAT_ADMINS -> MembersPage(state, page)
@@ -168,6 +173,93 @@ private fun SettingsDetailPage(page: MaxFeaturePage) {
                 Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+    }
+}
+
+@Composable
+private fun PrivacyFeaturePage(onNavigate: (MaxFeaturePage) -> Unit) {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MenuRow("Заблокированные контакты", "Список блокировок, полученный с сервера MAX", MaxFeaturePage.SETTINGS_BLOCKED, onNavigate)
+        Text(
+            "Настройки видимости номера и статуса требуют дополнительных серверных сценариев и здесь пока не меняются локально.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+@Composable
+private fun DeviceSessionsPage(state: PmexUiState, onRefresh: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Активные сеансы", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = onRefresh, enabled = !state.sessionsLoading) { Text("Обновить") }
+        }
+        when {
+            state.sessionsLoading -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            state.deviceSessions.isEmpty() -> Text("Нажмите «Обновить», чтобы получить список сеансов MAX.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else -> LazyColumn {
+                items(state.deviceSessions, key = { "${it.client}:${it.time}:${it.location}" }) { session ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(session.client.ifBlank { "Сеанс MAX" }, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                if (session.current) {
+                                    Text("Текущий", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (session.info.isNotBlank()) Text(session.info, style = MaterialTheme.typography.bodySmall)
+                            if (session.location.isNotBlank()) Text(session.location, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (session.time > 0L) {
+                                Text(
+                                    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(session.time)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            "Завершение других сеансов пока не подключено: в изученном протоколе нет подтверждённой операции завершения отдельной сессии.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall
+        )
+        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+private fun BlockedContactsPage(state: PmexUiState, onRefresh: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Заблокированные", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = onRefresh, enabled = !state.blockedLoading) { Text("Обновить") }
+        }
+        when {
+            state.blockedLoading -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            state.blockedContacts.isEmpty() -> Text("Заблокированных контактов нет или MAX не вернул список.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else -> LazyColumn {
+                items(state.blockedContacts, key = { it.id }) { contact ->
+                    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+                        Text(contact.name, style = MaterialTheme.typography.titleMedium)
+                        Text("ID ${contact.id}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+        Text(
+            "Удаление из чёрного списка не добавлено без подтверждённого серверного сценария.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
     }
 }
 
