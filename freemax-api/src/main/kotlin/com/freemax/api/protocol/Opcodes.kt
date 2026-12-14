@@ -80,6 +80,7 @@ object Opcodes {
     const val NOTIF_MSG_DELETE = 142
     const val NOTIF_MSG_DELETE_RANGE = 140
     const val NOTIF_ATTACH = 136
+    const val NOTIF_INCOMING_CALL = 137
     const val NOTIF_READ = 130
     const val NOTIF_CONFIG = 130
     const val NOTIF_CHAT = 131
