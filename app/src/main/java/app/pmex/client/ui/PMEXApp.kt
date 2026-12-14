@@ -27,6 +27,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import coil3.compose.AsyncImage
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -1032,8 +1036,10 @@ private fun MessageBubble(
     onForward: (Long) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
     var menuExpanded by remember(message.id, message.cid) { mutableStateOf(false) }
     var forwardDialog by remember(message.id, message.cid) { mutableStateOf(false) }
+    var previewUrl by remember(message.id, message.cid) { mutableStateOf<String?>(null) }
     val bubbleColor = if (message.outgoing) MaterialTheme.colorScheme.primaryContainer
         else MaterialTheme.colorScheme.surfaceVariant
 
@@ -1055,13 +1061,133 @@ private fun MessageBubble(
                 )
                 .background(bubbleColor)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                message.text,
-                color = if (message.outgoing) MaterialTheme.colorScheme.onPrimaryContainer
-                else MaterialTheme.colorScheme.onSurface
-            )
+            if (message.text.isNotBlank()) {
+                Text(
+                    message.text,
+                    color = if (message.outgoing) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            message.attachments.forEach { attachment ->
+                val type = attachment.type.uppercase()
+                val isImage = type == "PHOTO" || type == "IMAGE"
+                val isVideo = type == "VIDEO"
+                val url = attachment.url
+
+                when {
+                    isImage && url != null -> {
+                        AsyncImage(
+                            model = url,
+                            contentDescription = attachment.name ?: "Изображение",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { previewUrl = url },
+                            contentScale = ContentScale.Crop
+                        )
+                    }
+                    isVideo -> {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                .clickable {
+                                    url?.let { runCatching { uriHandler.openUri(it) } }
+                                }
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (url != null && url.startsWith("https://")) {
+                                AsyncImage(
+                                    model = url,
+                                    contentDescription = "Предпросмотр видео",
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                    contentScale = ContentScale.Crop
+                                )
+                            }
+                            Text("▶ Видео", style = MaterialTheme.typography.titleSmall)
+                            attachment.name?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                    type == "AUDIO" || type == "VOICE" -> {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                .clickable {
+                                    url?.let { runCatching { uriHandler.openUri(it) } }
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("▶", style = MaterialTheme.typography.titleLarge)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Аудиосообщение", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    formatCallDuration(attachment.durationMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    type == "CALL" -> {
+                        Text(
+                            "☎ Звонок · ${attachment.durationMs.takeIf { it > 0L }?.let(::formatCallDuration) ?: "без ответа"}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    else -> {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                .clickable {
+                                    url?.let { runCatching { uriHandler.openUri(it) } }
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("📎", style = MaterialTheme.typography.titleLarge)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    attachment.name ?: when (type) {
+                                        "FILE" -> "Файл"
+                                        "LINK" -> "Ссылка"
+                                        else -> type
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (attachment.size > 0L) {
+                                    Text(
+                                        formatAttachmentSize(attachment.size),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (url != null) Text("Открыть", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+
+            if (message.edited) {
+                Text(
+                    "Изменено",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (message.pending) {
                 Text(
                     "Отправляется",
@@ -1123,6 +1249,23 @@ private fun MessageBubble(
         }
     }
 
+    if (previewUrl != null) {
+        Dialog(onDismissRequest = { previewUrl = null }) {
+            Box(
+                Modifier.fillMaxWidth().fillMaxHeight(0.9f)
+                    .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = previewUrl,
+                    contentDescription = "Изображение",
+                    modifier = Modifier.fillMaxWidth().fillMaxHeight(0.9f),
+                    contentScale = ContentScale.Fit
+                )
+            }
+        }
+    }
+
     if (forwardDialog) {
         AlertDialog(
             onDismissRequest = { forwardDialog = false },
@@ -1150,6 +1293,12 @@ private fun MessageBubble(
             }
         )
     }
+}
+
+private fun formatAttachmentSize(size: Long): String = when {
+    size >= 1024L * 1024L -> "${"%.1f".format(size / (1024.0 * 1024.0))} МБ"
+    size >= 1024L -> "${(size / 1024L)} КБ"
+    else -> "$size Б"
 }
 
 @Composable
