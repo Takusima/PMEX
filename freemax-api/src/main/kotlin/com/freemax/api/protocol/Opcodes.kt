@@ -121,7 +121,7 @@ object Opcodes {
 
     // Folders
     const val FOLDER_SYNC = 272
-    const val LOAD_FOLDERS = 273
+    const val LOAD_FOLDERS = 272
     const val EDIT_FOLDER = 274
     const val LOAD_FOLDER_CHATS = 300
 

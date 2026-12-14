@@ -132,6 +132,7 @@ import app.pmex.client.session.MaxSessionManager
 import app.pmex.client.session.PmexChat
 import app.pmex.client.session.PmexContact
 import app.pmex.client.session.PmexCall
+import app.pmex.client.session.PmexFolder
 import app.pmex.client.session.PmexMessage
 import app.pmex.client.session.PmexScreen
 import app.pmex.client.session.PmexUiState
@@ -159,7 +160,7 @@ fun PMEXApp(
     var draft by rememberSaveable { mutableStateOf("") }
     var chatSearchOpen by rememberSaveable { mutableStateOf(false) }
     var chatQuery by rememberSaveable { mutableStateOf("") }
-    var chatFilter by rememberSaveable { mutableStateOf("Все") }
+    var selectedFolderId by rememberSaveable { mutableStateOf("all.chat.folder") }
     var contactQuery by rememberSaveable { mutableStateOf("") }
 
     Scaffold(
@@ -325,8 +326,8 @@ fun PMEXApp(
                 onSend = { session.sendText(draft); draft = "" },
                 onRefresh = session::retryConnection
             )
-            selectedTab == MainTab.SETTINGS -> ProfileScreen(
-                modifier = Modifier.padding(padding), viewerId = state.viewerId,
+            selectedTab == MainTab.SETTINGS -> SettingsScreen(
+                modifier = Modifier.padding(padding), viewerId = state.viewerId, viewerName = state.viewerName,
                 onOpenProtection = { showProtection = true },
                 onOpenDataPrivacy = { showDataPrivacy = true },
                 onLogout = session::logout
@@ -343,8 +344,8 @@ fun PMEXApp(
             )
             else -> ChatListScreen(
                 modifier = Modifier.padding(padding), state = state,
-                searchOpen = chatSearchOpen, query = chatQuery, filter = chatFilter,
-                onQueryChange = { chatQuery = it }, onFilterChange = { chatFilter = it },
+                searchOpen = chatSearchOpen, query = chatQuery, selectedFolderId = selectedFolderId,
+                onQueryChange = { chatQuery = it }, onFolderChange = { selectedFolderId = it },
                 onOpenChat = session::openChat, onReconnect = session::retryConnection
             )
         }
@@ -618,22 +619,25 @@ private fun PasswordScreen(
 
 @Composable
 private fun ChatListScreen(
-    modifier: Modifier, state: PmexUiState, searchOpen: Boolean, query: String, filter: String,
-    onQueryChange: (String) -> Unit, onFilterChange: (String) -> Unit,
+    modifier: Modifier, state: PmexUiState, searchOpen: Boolean, query: String, selectedFolderId: String,
+    onQueryChange: (String) -> Unit, onFolderChange: (String) -> Unit,
     onOpenChat: (PmexChat) -> Unit, onReconnect: () -> Unit
 ) {
-    val filteredChats = remember(state.chats, query, filter) {
+    val folders = remember(state.folders) {
+        state.folders.ifEmpty {
+            listOf(
+                PmexFolder("all.chat.folder", "Все"),
+                PmexFolder("local.unread", "Новые", listOf(0)),
+                PmexFolder("chat.channel.folder", "Каналы", listOf(2))
+            )
+        }
+    }
+    val activeFolder = folders.firstOrNull { it.id == selectedFolderId } ?: folders.first()
+    val filteredChats = remember(state.chats, query, activeFolder) {
         state.chats.filter { chat ->
             val matchesQuery = query.isBlank() || chat.title.contains(query, ignoreCase = true) ||
                 chat.preview.contains(query, ignoreCase = true)
-            val matchesFilter = when (filter) {
-                "Новые" -> chat.unreadCount > 0
-                "Личные" -> chat.isDialog
-                "Группы" -> chat.isGroup
-                "Каналы" -> chat.isChannel
-                else -> true
-            }
-            matchesQuery && matchesFilter
+            matchesQuery && activeFolder.contains(chat)
         }
     }
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -651,11 +655,11 @@ private fun ChatListScreen(
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf("Все", "Новые", "Личные", "Группы", "Каналы").forEach { item ->
+            folders.forEach { folder ->
                 FilterChip(
-                    selected = filter == item,
-                    onClick = { onFilterChange(item) },
-                    label = { Text(item) }
+                    selected = activeFolder.id == folder.id,
+                    onClick = { onFolderChange(folder.id) },
+                    label = { Text(folder.title) }
                 )
             }
         }
@@ -859,8 +863,8 @@ private fun formatCallDuration(durationMs: Long): String {
 }
 
 @Composable
-private fun ProfileScreen(
-    modifier: Modifier, viewerId: Long,
+private fun SettingsScreen(
+    modifier: Modifier, viewerId: Long, viewerName: String,
     onOpenProtection: () -> Unit, onOpenDataPrivacy: () -> Unit, onLogout: () -> Unit
 ) {
     Column(
@@ -871,12 +875,12 @@ private fun ProfileScreen(
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(76.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
                 contentAlignment = Alignment.Center) {
-                Text("M", color = MaterialTheme.colorScheme.primary,
+                Text(viewerName.firstOrNull()?.uppercaseChar()?.toString() ?: "?", color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
             }
             Spacer(Modifier.width(16.dp))
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Мой профиль", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                Text(viewerName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                 Text("ID " + viewerId, style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }

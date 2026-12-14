@@ -361,6 +361,20 @@ class MaxClient(
         return seq
     }
 
+    /** Read the current user's chat-folder definitions and their server-defined order. */
+    fun loadFolders(chatId: Long = 0L, folderSync: Long = 0L): Int {
+        val seq = nextSeq()
+        webSocket.sendRequest(
+            seq,
+            Opcodes.LOAD_FOLDERS,
+            mapOf(
+                "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
+                "folderSync" to com.freemax.api.protocol.MsgPack.BigInt(folderSync)
+            )
+        )
+        return seq
+    }
+
     /** Read call history for one dialog. MAX has no documented global call-history query. */
     fun loadCallHistory(chatId: Long, count: Int = 10, marker: Long? = null): Int {
         val seq = nextSeq()

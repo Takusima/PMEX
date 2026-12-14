@@ -54,6 +54,24 @@ data class PmexContact(
     val about: String = ""
 )
 
+data class PmexFolder(
+    val id: String,
+    val title: String,
+    val filters: List<Int> = emptyList(),
+    val includeChatIds: Set<Long> = emptySet(),
+    val sourceId: Long = 1L
+) {
+    /** Unknown MAX filter types are intentionally not guessed. */
+    fun contains(chat: PmexChat): Boolean = when {
+        filters.isEmpty() -> true
+        filters == listOf(0) -> chat.unreadCount > 0
+        filters == listOf(2) -> chat.isChannel
+        filters == listOf(13) -> chat.id in includeChatIds
+        includeChatIds.isNotEmpty() -> chat.id in includeChatIds
+        else -> false
+    }
+}
+
 data class PmexCall(
     val id: String,
     val chatId: Long,
@@ -88,13 +106,16 @@ data class PmexUiState(
     val packetTestMessage: String? = null,
     val packetTestLatencyMs: Long? = null,
     val chats: List<PmexChat> = emptyList(),
+    val folders: List<PmexFolder> = emptyList(),
+    val foldersLoading: Boolean = false,
     val contacts: List<PmexContact> = emptyList(),
     val contactsLoading: Boolean = false,
     val calls: List<PmexCall> = emptyList(),
     val callsLoading: Boolean = false,
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
-    val viewerId: Long = 0L
+    val viewerId: Long = 0L,
+    val viewerName: String = "Аккаунт"
 )
 
 /**
@@ -137,8 +158,10 @@ class MaxSessionManager(context: Context) {
     private var pendingPhone: String = ""
     private var activeChatId: Long? = null
     private val requestedContactIds = mutableSetOf<Long>()
+    private val contactRequestSequences = mutableSetOf<Int>()
     private val requestedCallHistoryChatIds = mutableSetOf<Long>()
     private val callHistorySequences = mutableMapOf<Int, Long>()
+    private var foldersRequestSeq: Int? = null
     private var pendingPacketTestSeq: Int? = null
     private var packetTestStartedAt: Long = 0L
     private var privacyModeEnabled = false
@@ -243,6 +266,7 @@ class MaxSessionManager(context: Context) {
                         error = null
                     )
                     client.loadChats()
+                    loadFolders()
                 }
             }
         }
@@ -364,11 +388,24 @@ class MaxSessionManager(context: Context) {
     }
 
     private fun handleFrame(frame: WsFrame) {
-        val payload = frame.payload ?: return
-
         val callHistoryChatId = callHistorySequences.remove(frame.seq)
-        if (callHistoryChatId != null && frame.cmd == 3) {
-            _state.value = _state.value.copy(callsLoading = callHistorySequences.isNotEmpty())
+        val isContactResponse = contactRequestSequences.remove(frame.seq)
+        val isFoldersResponse = foldersRequestSeq == frame.seq
+        if (isFoldersResponse) foldersRequestSeq = null
+
+        if (frame.cmd == 3) {
+            if (callHistoryChatId != null) {
+                _state.value = _state.value.copy(callsLoading = callHistorySequences.isNotEmpty())
+                return
+            }
+            if (isContactResponse) _state.value = _state.value.copy(contactsLoading = false)
+            if (isFoldersResponse) _state.value = _state.value.copy(foldersLoading = false)
+        }
+
+        val payload = frame.payload ?: run {
+            if (isContactResponse) _state.value = _state.value.copy(contactsLoading = false)
+            if (isFoldersResponse) _state.value = _state.value.copy(foldersLoading = false)
+            if (callHistoryChatId != null) _state.value = _state.value.copy(callsLoading = callHistorySequences.isNotEmpty())
             return
         }
 
@@ -430,17 +467,22 @@ class MaxSessionManager(context: Context) {
                     val profile = payload["profile"] as? Map<*, *>
                     val contact = profile?.get("contact") as? Map<*, *>
                     val id = asLong(contact?.get("id"))
-                    if (id > 0L && _state.value.viewerId == 0L) {
-                        _state.value = _state.value.copy(viewerId = id)
-                        scope.launch {
-                            runCatching { metadataStore.saveViewerId(id) }
-                        }
-                    }
+                    val nameEntries = (contact?.get("names") as? List<*>)?.mapNotNull { it as? Map<*, *> }.orEmpty()
+                    val displayName = nameEntries.firstOrNull { it["type"]?.toString() == "FULL_NAME" }
+                        ?.get("name")?.toString()?.takeIf { it.isNotBlank() }
+                        ?: listOf(contact?.get("firstName")?.toString(), contact?.get("lastName")?.toString())
+                            .filterNotNull().filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Аккаунт" }
+                    _state.value = _state.value.copy(
+                        viewerId = if (id > 0L) id else _state.value.viewerId,
+                        viewerName = displayName
+                    )
+                    if (id > 0L) scope.launch { runCatching { metadataStore.saveViewerId(id) } }
                 }
                 handleChatsPayload(payload)
             }
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
+            Opcodes.LOAD_FOLDERS -> handleFoldersPayload(payload)
             Opcodes.GET_CALL_HISTORY -> handleCallHistoryPayload(payload, callHistoryChatId)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
         }
@@ -655,6 +697,31 @@ class MaxSessionManager(context: Context) {
         )
     }
 
+    private fun handleFoldersPayload(payload: Map<String, Any?>) {
+        val rawFolders = payload["folders"] as? List<*>
+        if (rawFolders == null) {
+            _state.value = _state.value.copy(foldersLoading = false)
+            return
+        }
+        val order = (payload["foldersOrder"] as? List<*>)?.map { it.toString() }.orEmpty()
+        val orderIndex = order.withIndex().associate { it.value to it.index }
+        val folders = rawFolders.mapNotNull { item ->
+            val folder = item as? Map<*, *> ?: return@mapNotNull null
+            val id = folder["id"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val title = folder["title"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val filters = (folder["filters"] as? List<*>)?.mapNotNull { it.toString().toIntOrNull() }.orEmpty()
+            val include = (folder["include"] as? List<*>)?.mapNotNull { it.toString().toLongOrNull() }?.toSet().orEmpty()
+            PmexFolder(
+                id = id, title = title, filters = filters, includeChatIds = include,
+                sourceId = asLong(folder["sourceId"]).takeIf { it > 0L } ?: 1L
+            )
+        }.distinctBy { it.id }.sortedWith(
+            compareBy<PmexFolder> { orderIndex[it.id] ?: Int.MAX_VALUE }
+                .thenBy { it.title.lowercase(Locale.ROOT) }
+        )
+        _state.value = _state.value.copy(folders = folders, foldersLoading = false)
+    }
+
     private fun handleContactsPayload(payload: Map<String, Any?>) {
         val rawContacts = payload["contacts"] as? List<*>
         if (rawContacts == null) {
@@ -729,7 +796,15 @@ class MaxSessionManager(context: Context) {
         if (pending.isEmpty()) return
         requestedContactIds.addAll(pending)
         _state.value = _state.value.copy(contactsLoading = true)
-        client.loadContacts(pending)
+        contactRequestSequences.add(client.loadContacts(pending))
+    }
+
+    /** Load real folder definitions using the server-provided order. */
+    fun loadFolders(force: Boolean = false) {
+        if (!client.isAuthed()) return
+        if (foldersRequestSeq != null && !force) return
+        _state.value = _state.value.copy(foldersLoading = true)
+        foldersRequestSeq = client.loadFolders(chatId = 0L, folderSync = 0L)
     }
 
     /** MAX exposes per-dialog call history, so keep requests bounded and lazy. */
@@ -897,8 +972,10 @@ class MaxSessionManager(context: Context) {
         authToken = null
         passwordTrackId = null
         requestedContactIds.clear()
+        contactRequestSequences.clear()
         requestedCallHistoryChatIds.clear()
         callHistorySequences.clear()
+        foldersRequestSeq = null
         scope.launch {
             try {
                 tokenStore.clear()
