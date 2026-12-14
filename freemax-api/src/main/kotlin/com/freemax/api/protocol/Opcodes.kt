@@ -32,6 +32,8 @@ object Opcodes {
     const val PHONE_AUTH_REQUEST = 224
     const val PHONE_AUTH_START = 288
     const val PHONE_AUTH_CHECK = 289
+    const val QR_AUTH_REQUEST = 288
+    const val QR_AUTH_POLL = 289
     const val PHONE_AUTH_CHECK2 = 291
 
     // Chats
