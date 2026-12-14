@@ -752,7 +752,7 @@ private fun ConversationScreen(
                         onReply = onReply,
                         onEdit = onEdit,
                         onReact = { emoji -> onReact(message, emoji) },
-                        onDelete = onDeleteMessage@{ onDelete(message) },
+                        onDelete = { onDelete(message) },
                         onForward = { targetChatId -> onForward(message, targetChatId) }
                     )
                 }
@@ -805,7 +805,7 @@ private fun MessageBubble(
     onReply: (PmexMessage) -> Unit,
     onEdit: (PmexMessage) -> Unit,
     onReact: (String) -> Unit,
-    onDelete: (Boolean) -> Unit,
+    onDelete: () -> Unit,
     onForward: (Long) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
@@ -893,7 +893,7 @@ private fun MessageBubble(
                 } else {
                     DropdownMenuItem(
                         text = { Text("Удалить черновик") },
-                        onClick = { menuExpanded = false; onDelete(false) }
+                        onClick = { menuExpanded = false; onDelete() }
                     )
                 }
             }
