@@ -112,6 +112,14 @@ data class PmexContact(
     val avatarUrl: String?
 )
 
+data class PmexDeviceSession(
+    val client: String,
+    val location: String,
+    val info: String,
+    val current: Boolean,
+    val time: Long
+)
+
 data class PmexCallRecord(
     val id: Long,
     val chatId: Long,
@@ -147,6 +155,10 @@ data class PmexUiState(
     val error: String? = null,
     val chats: List<PmexChat> = emptyList(),
     val contacts: List<PmexContact> = emptyList(),
+    val blockedContacts: List<PmexContact> = emptyList(),
+    val blockedLoading: Boolean = false,
+    val deviceSessions: List<PmexDeviceSession> = emptyList(),
+    val sessionsLoading: Boolean = false,
     val profile: PmexProfile? = null,
     val folders: List<PmexFolder> = emptyList(),
     val foldersLoading: Boolean = false,
@@ -1575,6 +1587,85 @@ class MaxSessionManager(context: Context) {
                 )
             )
         )
+    }
+
+    fun refreshDeviceSessions() {
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(sessionsLoading = true, error = null)
+        scope.launch {
+            val payload = client.request(
+                Opcodes.GET_SESSIONS,
+                emptyMap(),
+                timeoutMs = 12000
+            )?.payload
+            val raw = payload?.get("sessions") as? List<*>
+            if (raw == null) {
+                _state.value = _state.value.copy(
+                    sessionsLoading = false,
+                    error = "MAX не вернул список активных сеансов."
+                )
+                return@launch
+            }
+            val sessions = raw.mapNotNull { item ->
+                val row = item as? Map<*, *> ?: return@mapNotNull null
+                PmexDeviceSession(
+                    client = row["client"]?.toString().orEmpty(),
+                    location = row["location"]?.toString().orEmpty(),
+                    info = row["info"]?.toString().orEmpty(),
+                    current = row["current"] == true,
+                    time = asLong(row["time"])
+                )
+            }.sortedWith(compareByDescending<PmexDeviceSession> { it.current }.thenByDescending { it.time })
+            _state.value = _state.value.copy(deviceSessions = sessions, sessionsLoading = false)
+        }
+    }
+
+    fun refreshBlockedContacts() {
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(blockedLoading = true, error = null)
+        scope.launch {
+            val payload = client.request(
+                Opcodes.GET_BLOCKED,
+                mapOf("status" to "BLOCKED", "count" to 100, "from" to 0),
+                timeoutMs = 12000
+            )?.payload
+            if (payload == null) {
+                _state.value = _state.value.copy(
+                    blockedLoading = false,
+                    error = "MAX не вернул список заблокированных контактов."
+                )
+                return@launch
+            }
+            val raw = payload["contacts"] as? List<*> ?: emptyList<Any?>()
+            val blocked = raw.mapNotNull { item ->
+                val contact = item as? Map<*, *> ?: return@mapNotNull null
+                val id = asLong(contact["id"])
+                if (id <= 0L) return@mapNotNull null
+                val names = contact["names"] as? List<*>
+                val name = names.orEmpty().mapNotNull { entry ->
+                    val field = entry as? Map<*, *> ?: return@mapNotNull null
+                    val value = field["name"]?.toString()?.trim().orEmpty()
+                    if (value.isBlank()) null else field["type"]?.toString() to value
+                }.let { values ->
+                    values.firstOrNull { it.first == "FULL_NAME" }?.second
+                        ?: values.joinToString(" ") { it.second }.ifBlank { "Пользователь $id" }
+                }
+                val picture = contact["picture"] as? Map<*, *>
+                PmexContact(
+                    id = id,
+                    name = name,
+                    about = contact["about"]?.toString().orEmpty(),
+                    avatarUrl = picture?.get("url")?.toString()?.takeIf(::isSafeMediaSource)
+                )
+            }.distinctBy { it.id }
+            _state.value = _state.value.copy(blockedContacts = blocked, blockedLoading = false)
+        }
     }
 
     fun saveProfile(firstName: String, lastName: String) {
