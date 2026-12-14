@@ -896,6 +896,78 @@ class MaxSessionManager(context: Context) {
         return merged.values.sortedBy { it.time }
     }
 
+    fun resolveAttachment(message: PmexMessage, attachment: PmexAttachment) {
+        val chatId = message.chatId
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        if (attachment.url != null) return
+        val messageId = message.id
+        if (messageId <= 0L) {
+            setError("Ссылка на это вложение ещё не доступна.")
+            return
+        }
+        scope.launch {
+            val request = when (attachment.type.uppercase()) {
+                "AUDIO", "VOICE" -> Opcodes.AUDIO_UPLOAD to mapOf(
+                    "audioId" to MsgPack.BigInt(attachment.mediaId),
+                    "chatId" to MsgPack.BigInt(chatId),
+                    "messageId" to messageId.toString(),
+                    "token" to attachment.token.orEmpty()
+                )
+                "VIDEO" -> Opcodes.VIDEO_UPLOAD to mapOf(
+                    "videoId" to MsgPack.BigInt(attachment.mediaId),
+                    "token" to attachment.token.orEmpty(),
+                    "chatId" to MsgPack.BigInt(chatId),
+                    "postId" to MsgPack.BigInt(messageId),
+                    "messageId" to messageId.toString()
+                )
+                "FILE" -> Opcodes.FILE_DOWNLOAD to mapOf(
+                    "fileId" to attachment.mediaId.takeIf { it > 0L }?.let(MsgPack::BigInt)
+                        ?: attachment.token.orEmpty(),
+                    "chatId" to MsgPack.BigInt(chatId),
+                    "messageId" to messageId.toString(),
+                    "itemType" to "FILE"
+                )
+                else -> {
+                    setError("Для этого типа вложения ссылка не поддерживается.")
+                    return@launch
+                }
+            }
+            val response = client.request(request.first, request.second, timeoutMs = 15000)?.payload
+            val rawUrl = response?.let { payload ->
+                listOf("MP4_1080", "MP4_720", "MP4_480", "M4A", "MP3", "OPUS", "url", "fileUrl", "downloadUrl", "EXTERNAL")
+                    .firstNotNullOfOrNull { key ->
+                        payload[key]?.toString()?.takeIf { it.startsWith("https://", true) }
+                    }
+            }
+            val safeUrl = rawUrl?.takeIf(::isSafeMediaSource)
+            if (safeUrl == null) {
+                setError("MAX не вернул безопасную ссылку для вложения.")
+                return@launch
+            }
+            fun update(items: List<PmexMessage>): List<PmexMessage> = items.map { current ->
+                val same = current.id == message.id && current.chatId == message.chatId
+                if (!same) current else current.copy(
+                    attachments = current.attachments.map { item ->
+                        if (
+                            item.type == attachment.type &&
+                            item.mediaId == attachment.mediaId &&
+                            item.stickerId == attachment.stickerId
+                        ) item.copy(url = safeUrl) else item
+                    }
+                )
+            }
+            _state.value = _state.value.copy(
+                messages = update(_state.value.messages),
+                searchResults = update(_state.value.searchResults),
+                mediaMessages = update(_state.value.mediaMessages),
+                error = null
+            )
+        }
+    }
+
     fun loadChatMedia(attachTypes: List<String> = listOf("PHOTO", "VIDEO", "FILE", "AUDIO", "SHARE")) {
         val chatId = activeChatId ?: return
         if (!client.isAuthed()) {
