@@ -98,6 +98,7 @@ data class PmexAttachment(
     val name: String? = null,
     val size: Long = 0L,
     val token: String? = null,
+    val fileId: String? = null,
     val mediaId: Long = 0L,
     val durationMs: Long = 0L,
     val stickerId: Long = 0L,
@@ -856,7 +857,8 @@ class MaxSessionManager(context: Context) {
                 name = (attach["fileName"] ?: attach["name"])?.toString(),
                 size = asLong(attach["fileSize"] ?: attach["size"]).coerceAtLeast(0L),
                 token = attach["token"]?.toString(),
-                mediaId = asLong(attach["fileId"] ?: attach["audioId"] ?: attach["videoId"]),
+                fileId = attach["fileId"]?.toString(),
+                mediaId = asLong(attach["audioId"] ?: attach["videoId"] ?: attach["fileId"]),
                 durationMs = asLong(attach["duration"]).coerceAtLeast(0L),
                 stickerId = asLong(attach["stickerId"]),
                 stickerSetId = asLong(attach["setId"]),
@@ -924,8 +926,7 @@ class MaxSessionManager(context: Context) {
                     "messageId" to messageId.toString()
                 )
                 "FILE" -> Opcodes.FILE_DOWNLOAD to mapOf(
-                    "fileId" to attachment.mediaId.takeIf { it > 0L }?.let(MsgPack::BigInt)
-                        ?: attachment.token.orEmpty(),
+                    "fileId" to attachment.fileId.orEmpty(),
                     "chatId" to MsgPack.BigInt(chatId),
                     "messageId" to messageId.toString(),
                     "itemType" to "FILE"
