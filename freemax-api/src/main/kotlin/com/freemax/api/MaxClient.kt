@@ -18,10 +18,6 @@ class MaxClient(
     private val timezone: String = "UTC",
     private val locale: String = "ru"
 ) {
-    companion object {
-        private const val TAG = "MaxClient"
-    }
-
     private val webSocket = MaxWebSocket(scope) { onConnected() }
     private var seqCounter = 0
     private var loggedIn = false
@@ -122,7 +118,6 @@ class MaxClient(
         awaitingLoginConfig = false
         loggedIn = false
         _authed.value = false
-        println("[$TAG] Connected, sending LOGIN")
         sendLogin()
     }
 
@@ -134,7 +129,6 @@ class MaxClient(
         val auth = savedAuth ?: return
         val token = auth["token"]?.toString() ?: return
 
-        println("[$TAG] Got LOGIN config, sending AUTH_SYNC (19) with token")
 
         // Web client: th.cmd(19,{token:c.savedAuth.token,chatsCount:50,lastLogin:...,interactive:...})
         val seq = nextSeq()
