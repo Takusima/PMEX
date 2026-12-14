@@ -15,8 +15,8 @@ class MaxClient(
     private val osVersion: String = "Android",
     private val browserUserAgent: String = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36",
     private val screen: String = "unknown",
-    private val timezone: String = java.util.TimeZone.getDefault().id,
-    private val locale: String = java.util.Locale.getDefault().language
+    private val timezone: String = "UTC",
+    private val locale: String = "ru"
 ) {
     companion object {
         private const val TAG = "MaxClient"
@@ -46,7 +46,6 @@ class MaxClient(
                 ) {
                     loggedIn = true
                     _authed.value = true
-                    println("[$TAG] AUTH_SYNC ok, session authenticated")
                 }
             }
         }
