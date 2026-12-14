@@ -1,29 +1,24 @@
-# PMEX — план разработки
+# PMEX roadmap
 
-## Android foundation 0.2.0
-- [x] Material 3 shell.
-- [x] Минимальный manifest без сетевых и чувствительных разрешений.
-- [x] Запрет backup.
-- [x] Защита скриншотов и превью через FLAG_SECURE.
-- [x] Keystore-backed AES-GCM codec.
-- [x] Отдельное защищённое хранилище токена и удаление ключа.
-- [x] Unit tests формата шифрованного контейнера.
-- [x] Instrumented tests Keystore.
-- [x] CI: unit tests, lint, debug APK artifact.
-- [ ] Успешная CI-сборка и проверка APK после первого push.
-- [ ] Запуск instrumented tests на Android 8+ и актуальном Android.
+## 0.3.0 — functional text MVP
+- [x] Kotlin protocol module, pinned source revision and MIT license notice.
+- [x] Disable protocol debug logging by default.
+- [x] Use stable encrypted install ID and actual Android device metadata.
+- [x] Phone/code auth flow, account registration and password challenge path.
+- [x] Load chat list.
+- [x] Load message history.
+- [x] Send text and handle incoming message pushes.
+- [x] AES-GCM session storage and encrypted account metadata.
+- [x] No persistent plaintext conversation cache.
+- [x] Screenshot protection, backup disabled, minimal manifest.
+- [ ] Verify login and messaging against a real test account.
+- [ ] Test Android Keystore on API 26+ devices.
+- [ ] Independent security and APK review.
 
-## MAX integration
-- [ ] Проверить актуальные схемы на разрешённом тестовом аккаунте.
-- [ ] Подтвердить транспорт, версии и схемы каждого сообщения.
-- [ ] Проверить лицензии и условия сервиса до заимствования кода.
-- [ ] Реализовать login/session flow.
-- [ ] Список чатов, история и отправка текста.
-- [ ] Добавить INTERNET только вместе с проверенным сетевым клиентом.
-- [ ] Подтвердить server push для стороннего клиента, включая force-stop.
-
-## Release
-- [ ] Независимый security review.
-- [ ] Анализ зависимостей, лицензий, сетевых доменов и APK.
-- [ ] Regression/UI tests и тесты миграций.
-- [ ] Подписанный release APK; ключ подписи хранить вне Git.
+## Next
+- [ ] Reactions and read receipts.
+- [ ] Encrypted local cache with key rotation and explicit expiry settings.
+- [ ] Media upload/download with encrypted temporary storage.
+- [ ] Push notification research; no push token or Firebase integration until server-side flow is verified.
+- [ ] Pagination, search, group details and profile.
+- [ ] App startup, reconnect and lifecycle tests.

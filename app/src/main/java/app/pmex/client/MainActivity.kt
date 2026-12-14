@@ -19,18 +19,26 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val session = (application as PMEXApplication).session
+
         setContent {
             val blockScreenshots = privacySettings.blockScreenshots
                 .collectAsStateWithLifecycle(initialValue = true)
+
             SideEffect {
                 if (blockScreenshots.value) {
-                    window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                    window.setFlags(
+                        WindowManager.LayoutParams.FLAG_SECURE,
+                        WindowManager.LayoutParams.FLAG_SECURE
+                    )
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
+
             PMEXTheme {
                 PMEXApp(
+                    session = session,
                     blockScreenshots = blockScreenshots.value,
                     onBlockScreenshotsChange = { enabled ->
                         lifecycleScope.launch { privacySettings.setBlockScreenshots(enabled) }

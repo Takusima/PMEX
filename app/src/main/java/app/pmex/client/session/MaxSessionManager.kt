@@ -1,0 +1,651 @@
+package app.pmex.client.session
+
+import android.content.Context
+import android.os.Build
+import android.util.Base64
+import android.webkit.WebSettings
+import com.freemax.api.MaxClient
+import com.freemax.api.protocol.MsgPack
+import com.freemax.api.protocol.Opcodes
+import com.freemax.api.protocol.WsFrame
+import com.freemax.api.transport.MaxWebSocket
+import app.pmex.client.storage.secure.AndroidEncryptedPayloadCodec
+import app.pmex.client.storage.secure.KeystoreSecureTokenStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+
+enum class PmexScreen {
+    PHONE, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
+}
+
+data class PmexChat(
+    val id: Long,
+    val title: String,
+    val preview: String,
+    val lastEventTime: Long,
+    val unreadCount: Int
+)
+
+data class PmexMessage(
+    val id: Long,
+    val cid: Long,
+    val chatId: Long,
+    val senderId: Long,
+    val text: String,
+    val time: Long,
+    val outgoing: Boolean,
+    val pending: Boolean = false
+)
+
+data class PmexUiState(
+    val screen: PmexScreen = PmexScreen.PHONE,
+    val status: String = "Запуск",
+    val connected: Boolean = false,
+    val authenticated: Boolean = false,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val chats: List<PmexChat> = emptyList(),
+    val activeChat: PmexChat? = null,
+    val messages: List<PmexMessage> = emptyList(),
+    val viewerId: Long = 0L
+)
+
+/**
+ * The MAX protocol is isolated behind this manager. Conversation data is kept
+ * in memory only in this MVP; no plaintext chat/message cache is written to disk.
+ */
+class MaxSessionManager(context: Context) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tokenStore = KeystoreSecureTokenStore(appContext)
+    private val metadataStore = EncryptedInstallMetadata(appContext)
+    private val deviceIdResult = runCatching { metadataStore.getOrCreateDeviceId() }
+    private val deviceId = deviceIdResult.getOrElse { UUID.randomUUID().toString() }
+
+    private val client = run {
+        // Never allow frame payloads, raw frames or message content into Logcat.
+        MaxWebSocket.debug = false
+        val metrics = appContext.resources.displayMetrics
+        val screen = "${metrics.widthPixels}x${metrics.heightPixels} ${metrics.densityDpi}dpi"
+        val userAgent = runCatching { WebSettings.getDefaultUserAgent(appContext) }
+            .getOrDefault("Mozilla/5.0 (Linux; Android) AppleWebKit/537.36")
+        MaxClient(
+            scope = scope,
+            stableDeviceId = deviceId,
+            deviceName = listOf(Build.MANUFACTURER, Build.MODEL)
+                .filter { it.isNotBlank() }.distinct().joinToString(" ").ifBlank { "Android device" },
+            osVersion = "Android ${Build.VERSION.RELEASE}",
+            browserUserAgent = userAgent,
+            screen = screen,
+            timezone = TimeZone.getDefault().id,
+            locale = Locale.getDefault().toLanguageTag()
+        )
+    }
+
+    private val _state = MutableStateFlow(PmexUiState())
+    val state: StateFlow<PmexUiState> = _state.asStateFlow()
+
+    private var authTrackId: String? = null
+    private var pendingPhone: String = ""
+    private var activeChatId: Long? = null
+
+    init {
+        deviceIdResult.exceptionOrNull()?.let {
+            _state.value = _state.value.copy(
+                status = "Защищённое хранилище недоступно",
+                error = "Не удалось открыть ключи Android Keystore. Сессия не будет загружена; очистите данные приложения и войдите заново."
+            )
+        } ?: observeClient()
+
+        if (deviceIdResult.isSuccess) {
+            scope.launch {
+                restoreSession()
+            }
+        }
+    }
+
+    private fun observeClient() {
+        scope.launch {
+            client.state.collect { connection ->
+                val connected = client.isConnected()
+                _state.value = _state.value.copy(
+                    connected = connected,
+                    status = when {
+                        client.isAuthed() -> "Подключено"
+                        connected -> "Соединение установлено"
+                        else -> "Подключение к MAX…"
+                    }
+                )
+            }
+        }
+
+        scope.launch {
+            client.authState.collect { authenticated ->
+                _state.value = _state.value.copy(
+                    authenticated = authenticated,
+                    status = if (authenticated) "Подключено" else "Ожидание авторизации"
+                )
+                if (authenticated) {
+                    _state.value = _state.value.copy(
+                        screen = if (_state.value.screen == PmexScreen.CONVERSATION) {
+                            PmexScreen.CONVERSATION
+                        } else {
+                            PmexScreen.CHAT_LIST
+                        },
+                        loading = true,
+                        error = null
+                    )
+                    client.loadChats()
+                }
+            }
+        }
+
+        scope.launch {
+            client.frames.collect { frame -> handleFrame(frame) }
+        }
+    }
+
+    private suspend fun restoreSession() {
+        try {
+            val token = tokenStore.readToken()
+            val viewerId = metadataStore.readViewerId()
+            if (!token.isNullOrBlank() && viewerId > 0L) {
+                _state.value = _state.value.copy(
+                    screen = PmexScreen.CHAT_LIST,
+                    status = "Восстановление защищённой сессии…",
+                    viewerId = viewerId
+                )
+                client.connectWithToken(token, viewerId)
+            } else {
+                client.connect()
+            }
+        } catch (_: Exception) {
+            _state.value = _state.value.copy(
+                status = "Ошибка защищённой сессии",
+                error = "Не удалось расшифровать сохранённую сессию. Данные не будут отправлены в сеть. Выйдите из аккаунта или очистите данные приложения."
+            )
+        }
+    }
+
+    fun requestCode(phone: String) {
+        val normalized = phone.trim().filter { it.isDigit() || it == '+' }
+        val digitCount = normalized.count(Char::isDigit)
+        if (digitCount !in 8..15) {
+            setError("Проверьте номер телефона")
+            return
+        }
+        if (!client.isConnected()) {
+            setError("Нет соединения с MAX. Дождитесь подключения и повторите.")
+            return
+        }
+        pendingPhone = normalized
+        _state.value = _state.value.copy(loading = true, error = null)
+        client.requestCode(normalized)
+    }
+
+    fun verifyCode(code: String) {
+        val track = authTrackId
+        if (track.isNullOrBlank()) {
+            setError("Срок действия запроса истёк. Запросите код ещё раз.")
+            return
+        }
+        val value = code.filter(Char::isDigit)
+        if (value.length !in 4..8) {
+            setError("Проверьте код подтверждения")
+            return
+        }
+        _state.value = _state.value.copy(loading = true, error = null)
+        client.verifyCode(track, value)
+    }
+
+    fun register(firstName: String, lastName: String) {
+        val track = authTrackId
+        val first = firstName.trim()
+        if (track.isNullOrBlank() || first.isBlank()) {
+            setError("Введите имя")
+            return
+        }
+        _state.value = _state.value.copy(loading = true, error = null)
+        client.register(track, first, lastName.trim())
+    }
+
+    fun submitPassword(password: String) {
+        val track = authTrackId
+        if (track.isNullOrBlank() || password.isBlank()) {
+            setError("Введите пароль аккаунта")
+            return
+        }
+        _state.value = _state.value.copy(loading = true, error = null)
+        client.loginPassword(track, password)
+    }
+
+    private fun handleFrame(frame: WsFrame) {
+        val payload = frame.payload ?: return
+
+        if (frame.cmd == 3) {
+            _state.value = _state.value.copy(
+                loading = false,
+                error = "MAX отклонил запрос. Проверьте введённые данные и повторите попытку."
+            )
+            return
+        }
+
+        when (frame.opcode) {
+            Opcodes.PHONE_AUTH_REQUEST -> handlePhoneAuthResponse(payload)
+            Opcodes.AUTH_EMAIL_VERIFY -> handleVerifyResponse(payload)
+            Opcodes.REGISTER, Opcodes.LOGIN_PASSWORD -> handleTokenResponse(payload)
+            Opcodes.AUTH_SYNC, Opcodes.LOAD_CHATS, Opcodes.LOAD_MORE_CHATS -> {
+                if (payload.containsKey("profile")) {
+                    val profile = payload["profile"] as? Map<*, *>
+                    val contact = profile?.get("contact") as? Map<*, *>
+                    val id = asLong(contact?.get("id"))
+                    if (id > 0L && _state.value.viewerId == 0L) {
+                        _state.value = _state.value.copy(viewerId = id)
+                    }
+                }
+                handleChatsPayload(payload)
+            }
+            Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
+            Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
+        }
+    }
+
+    private fun handlePhoneAuthResponse(payload: Map<String, Any?>) {
+        val track = payload["trackId"]?.toString()?.takeIf { it.isNotBlank() }
+        if (track != null) {
+            authTrackId = track
+            _state.value = _state.value.copy(
+                screen = PmexScreen.CODE,
+                loading = false,
+                error = null
+            )
+        } else {
+            _state.value = _state.value.copy(
+                loading = false,
+                error = "MAX не подтвердил отправку кода. Проверьте номер и повторите."
+            )
+        }
+    }
+
+    private fun handleVerifyResponse(payload: Map<String, Any?>) {
+        when (payload["status"]?.toString()) {
+            "ok" -> handleTokenResponse(payload)
+            "register_required" -> {
+                authTrackId = payload["trackId"]?.toString() ?: authTrackId
+                _state.value = _state.value.copy(
+                    screen = PmexScreen.REGISTER,
+                    loading = false,
+                    error = null
+                )
+            }
+            else -> {
+                val needsPassword = payload.containsKey("passwordChallenge") ||
+                    payload["status"]?.toString() == "password_required"
+                _state.value = _state.value.copy(
+                    screen = if (needsPassword) PmexScreen.PASSWORD else _state.value.screen,
+                    loading = false,
+                    error = if (needsPassword) null else "Код не принят. Проверьте его и повторите."
+                )
+            }
+        }
+    }
+
+    private fun handleTokenResponse(payload: Map<String, Any?>) {
+        val token = payload["token"]?.toString()
+            ?: ((payload["tokenAttrs"] as? Map<*, *>)?.get("LOGIN") as? Map<*, *>)?.get("token")?.toString()
+        val userId = asLong(payload["uid"])
+            .takeIf { it > 0L }
+            ?: asLong((payload["profile"] as? Map<*, *>)?.let { (it["contact"] as? Map<*, *>)?.get("id") })
+
+        if (token.isNullOrBlank() || userId <= 0L) {
+            _state.value = _state.value.copy(
+                loading = false,
+                error = "MAX не вернул данные завершённой сессии. Попробуйте авторизоваться ещё раз."
+            )
+            return
+        }
+
+        scope.launch {
+            try {
+                tokenStore.writeToken(token)
+                metadataStore.saveViewerId(userId)
+                authTrackId = null
+                client.disconnect()
+                _state.value = _state.value.copy(
+                    screen = PmexScreen.CHAT_LIST,
+                    viewerId = userId,
+                    loading = true,
+                    error = null,
+                    status = "Авторизация подтверждена. Подключение…"
+                )
+                client.connectWithToken(token, userId)
+            } catch (_: Exception) {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = "Не удалось сохранить сессию в Android Keystore. Авторизация не будет сохранена."
+                )
+            }
+        }
+    }
+
+    private fun handleChatsPayload(payload: Map<String, Any?>) {
+        val rawChats = payload["chats"] as? List<*> ?: return
+        val chats = rawChats.mapNotNull { item -> parseChat(item as? Map<*, *> ?: return@mapNotNull null) }
+            .distinctBy { it.id }
+            .sortedWith(compareByDescending<PmexChat> { it.lastEventTime })
+        _state.value = _state.value.copy(
+            chats = chats,
+            loading = false,
+            screen = if (_state.value.screen == PmexScreen.CONVERSATION) {
+                PmexScreen.CONVERSATION
+            } else {
+                PmexScreen.CHAT_LIST
+            },
+            error = null
+        )
+    }
+
+    private fun parseChat(map: Map<*, *>): PmexChat? {
+        if (!map.containsKey("id") && !map.containsKey("cid")) return null
+        val id = asLong(map["id"]).takeIf { map.containsKey("id") } ?: asLong(map["cid"])
+        val title = (map["title"]?.toString() ?: map["name"]?.toString())
+            ?.takeIf { it.isNotBlank() && it != "null" }
+            ?: when (map["type"]?.toString()) {
+                "DIALOG" -> "Личный чат"
+                "CHANNEL" -> "Канал"
+                else -> "Группа"
+            }
+        val lastMessage = map["lastMessage"] as? Map<*, *>
+        val preview = lastMessage?.get("text")?.toString()
+            ?.takeIf { it.isNotBlank() }
+            ?: if ((lastMessage?.get("attaches") as? List<*>)?.isNotEmpty() == true) {
+                "Вложение"
+            } else {
+                map["description"]?.toString().orEmpty()
+            }
+        return PmexChat(
+            id = id,
+            title = title,
+            preview = preview,
+            lastEventTime = asLong(map["lastEventTime"]),
+            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0)
+        )
+    }
+
+    fun openChat(chat: PmexChat) {
+        if (!client.isAuthed()) {
+            setError("Нет активной сессии MAX")
+            return
+        }
+        activeChatId = chat.id
+        _state.value = _state.value.copy(
+            screen = PmexScreen.CONVERSATION,
+            activeChat = chat,
+            messages = emptyList(),
+            loading = true,
+            error = null
+        )
+        client.openChat(chat.id)
+        client.subscribeChat(chat.id)
+        client.loadMessages(chat.id, 40)
+    }
+
+    fun backToChats() {
+        activeChatId = null
+        _state.value = _state.value.copy(
+            screen = PmexScreen.CHAT_LIST,
+            activeChat = null,
+            messages = emptyList(),
+            error = null
+        )
+    }
+
+    private fun handleMessagesPayload(payload: Map<String, Any?>) {
+        val chatId = activeChatId ?: return
+        val rawMessages = payload["messages"] as? List<*> ?: return
+        val parsed = rawMessages.mapNotNull {
+            parseMessage(it as? Map<*, *> ?: return@mapNotNull null, chatId)
+        }.sortedBy { it.time }
+        _state.value = _state.value.copy(
+            messages = mergeMessages(emptyList(), parsed),
+            loading = false,
+            error = null
+        )
+    }
+
+    private fun handleMessagePush(payload: Map<String, Any?>) {
+        val chatId = asLong(payload["chatId"])
+        val rawMessage = payload["message"] as? Map<*, *> ?: payload
+        if (!rawMessage.containsKey("text") && !rawMessage.containsKey("attaches")) return
+        val parsed = parseMessage(rawMessage, chatId) ?: return
+
+        if (activeChatId == parsed.chatId) {
+            _state.value = _state.value.copy(
+                messages = mergeMessages(_state.value.messages, listOf(parsed))
+            )
+        } else if (chatId != 0L || _state.value.chats.any { it.id == 0L }) {
+            val chats = _state.value.chats.map { chat ->
+                if (chat.id == chatId) {
+                    chat.copy(
+                        preview = parsed.text,
+                        lastEventTime = parsed.time,
+                        unreadCount = if (parsed.outgoing) chat.unreadCount else chat.unreadCount + 1
+                    )
+                } else chat
+            }.sortedByDescending { it.lastEventTime }
+            _state.value = _state.value.copy(chats = chats)
+        }
+    }
+
+    private fun parseMessage(map: Map<*, *>, chatId: Long): PmexMessage? {
+        val id = asLong(map["id"])
+        val mid = asLong(map["mid"])
+        val cid = asLong(map["cid"])
+        if (id == 0L && mid == 0L && cid == 0L) return null
+        val senderId = asLong(map["userId"])
+        val attaches = map["attaches"] as? List<*>
+        val text = map["text"]?.toString()?.takeIf { it.isNotBlank() }
+            ?: if (!attaches.isNullOrEmpty()) "Вложение" else ""
+        if (text.isBlank()) return null
+        val actualChatId = asLong(map["chatId"]).takeIf { it != 0L } ?: chatId
+        val viewerId = _state.value.viewerId
+        return PmexMessage(
+            id = if (id != 0L) id else mid,
+            cid = cid,
+            chatId = actualChatId,
+            senderId = senderId,
+            text = text,
+            time = asLong(map["time"]).takeIf { it > 0L } ?: System.currentTimeMillis(),
+            outgoing = senderId == 0L || senderId == viewerId
+        )
+    }
+
+    private fun mergeMessages(existing: List<PmexMessage>, incoming: List<PmexMessage>): List<PmexMessage> {
+        val merged = LinkedHashMap<String, PmexMessage>()
+        (existing + incoming).forEach { message ->
+            val key = when {
+                message.cid != 0L -> "cid:${message.cid}"
+                message.id != 0L -> "id:${message.id}"
+                else -> "time:${message.time}:${message.text.hashCode()}"
+            }
+            merged[key] = message
+        }
+        return merged.values.sortedBy { it.time }
+    }
+
+    fun sendText(text: String) {
+        val message = text.trim()
+        val chatId = activeChatId
+        if (message.isBlank() || chatId == null) return
+        if (!client.isAuthed()) {
+            setError("Соединение с MAX потеряно. Сообщение не отправлено.")
+            return
+        }
+        val cid = System.currentTimeMillis()
+        val optimistic = PmexMessage(
+            id = 0L,
+            cid = cid,
+            chatId = chatId,
+            senderId = _state.value.viewerId,
+            text = message,
+            time = cid,
+            outgoing = true,
+            pending = true
+        )
+        _state.value = _state.value.copy(
+            messages = mergeMessages(_state.value.messages, listOf(optimistic)),
+            error = null
+        )
+        client.sendMessage(chatId, message, postId = cid)
+    }
+
+    fun logout() {
+        client.disconnect()
+        activeChatId = null
+        authTrackId = null
+        scope.launch {
+            try {
+                tokenStore.clear()
+                metadataStore.clearViewerId()
+                _state.value = PmexUiState(
+                    status = "Подключение к MAX…",
+                    connected = false
+                )
+                client.connect()
+            } catch (_: Exception) {
+                _state.value = PmexUiState(
+                    status = "Ошибка очистки сессии",
+                    error = "Не удалось безопасно удалить сохранённую сессию."
+                )
+            }
+        }
+    }
+
+    fun refreshChats() {
+        if (client.isAuthed()) {
+            _state.value = _state.value.copy(loading = true, error = null)
+            client.loadChats()
+        } else {
+            retryConnection()
+        }
+    }
+
+    fun backToPhone() {
+        authTrackId = null
+        _state.value = _state.value.copy(screen = PmexScreen.PHONE, loading = false, error = null)
+    }
+
+    fun retryConnection() {
+        if (!client.isConnected()) client.reconnectNow()
+    }
+
+    fun clearError() {
+        _state.value = _state.value.copy(error = null)
+    }
+
+    private fun setError(message: String) {
+        _state.value = _state.value.copy(error = message, loading = false)
+    }
+
+    private fun asLong(value: Any?): Long = when (value) {
+        is Number -> value.toLong()
+        is MsgPack.BigInt -> value.value
+        is ByteArray -> decodePackedInteger(value)
+        is String -> value.toLongOrNull() ?: 0L
+        else -> 0L
+    }
+
+    private fun decodePackedInteger(bytes: ByteArray): Long {
+        if (bytes.isEmpty()) return 0L
+        var offset = 0
+        when {
+            bytes.size == 5 && (bytes[0].toInt() and 0xff) in setOf(0xD2, 0xCE) -> offset = 1
+            bytes.size == 9 && (bytes[0].toInt() and 0xff) in setOf(0xCF, 0xD3) -> offset = 1
+            bytes.size >= 4 && (bytes[0].toInt() and 0xff) == 0xC7 -> {
+                if (bytes.size >= 4) {
+                    val inner = bytes[3].toInt() and 0xff
+                    if (inner in setOf(0xCF, 0xD3, 0xCE, 0xD2)) offset = 4 else offset = 3
+                }
+            }
+        }
+        var result = 0L
+        for (index in offset until bytes.size) {
+            result = (result shl 8) or (bytes[index].toInt() and 0xff).toLong()
+        }
+        if (bytes.isNotEmpty() && (bytes[0].toInt() and 0xff) == 0xD2 &&
+            result and 0x80000000L != 0L
+        ) {
+            result = result or -0x100000000L
+        }
+        return result
+    }
+}
+
+/** Encrypted metadata contains only install ID and viewer ID; token uses a separate key. */
+private class EncryptedInstallMetadata(context: Context) {
+    private val preferences = context.applicationContext.getSharedPreferences(
+        "pmex.secure_metadata.v1",
+        Context.MODE_PRIVATE
+    )
+    private val codec = AndroidEncryptedPayloadCodec()
+
+    @Synchronized
+    fun getOrCreateDeviceId(): String {
+        val metadata = readMetadata()
+        val existing = metadata.optString("deviceId", "")
+        if (existing.isNotBlank()) return existing
+        val created = UUID.randomUUID().toString()
+        metadata.put("deviceId", created)
+        writeMetadata(metadata)
+        return created
+    }
+
+    @Synchronized
+    fun readViewerId(): Long = readMetadata().optString("viewerId", "0").toLongOrNull() ?: 0L
+
+    @Synchronized
+    fun saveViewerId(viewerId: Long) {
+        val metadata = readMetadata().put("viewerId", viewerId.toString())
+        writeMetadata(metadata)
+    }
+
+    @Synchronized
+    fun clearViewerId() {
+        val metadata = readMetadata()
+        metadata.remove("viewerId")
+        writeMetadata(metadata)
+    }
+
+    private fun readMetadata(): JSONObject {
+        val encoded = preferences.getString("encrypted", null) ?: return JSONObject()
+        val ciphertext = Base64.decode(encoded, Base64.NO_WRAP)
+        val plaintext = codec.decrypt(ciphertext)
+        return try {
+            JSONObject(plaintext.toString(Charsets.UTF_8))
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+
+    private fun writeMetadata(metadata: JSONObject) {
+        val plaintext = metadata.toString().toByteArray(Charsets.UTF_8)
+        try {
+            val encoded = Base64.encodeToString(codec.encrypt(plaintext), Base64.NO_WRAP)
+            check(preferences.edit().putString("encrypted", encoded).commit()) {
+                "Unable to write encrypted metadata"
+            }
+        } finally {
+            plaintext.fill(0)
+        }
+    }
+}
