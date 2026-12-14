@@ -55,9 +55,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.text.DateFormat
+import java.util.Date
 import app.pmex.client.session.MaxSessionManager
 import app.pmex.client.session.PmexChat
 import app.pmex.client.session.PmexContact
+import app.pmex.client.session.PmexCallRecord
 import app.pmex.client.session.PmexMessage
 import app.pmex.client.session.PmexScreen
 import app.pmex.client.session.PmexUiState
@@ -228,10 +231,11 @@ fun PMEXApp(
                 contacts = state.contacts,
                 onRefresh = session::refreshContacts
             )
-            selectedTab == MainTab.CALLS -> EmptyTabScreen(
+            selectedTab == MainTab.CALLS -> CallsScreen(
                 modifier = Modifier.padding(padding),
-                title = "Звонки",
-                description = "История звонков пока не поддерживается в этой версии PMEX."
+                calls = state.calls,
+                loading = state.callsLoading,
+                onRefresh = session::refreshCalls
             )
             else -> ChatListScreen(
                 modifier = Modifier.padding(padding),
@@ -671,6 +675,91 @@ private fun ContactRow(contact: PmexContact) {
             )
         }
     }
+}
+
+@Composable
+private fun CallsScreen(
+    modifier: Modifier,
+    calls: List<PmexCallRecord>,
+    loading: Boolean,
+    onRefresh: () -> Unit
+) {
+    Column(modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Звонки", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onRefresh, enabled = !loading) { Text("Обновить") }
+        }
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            calls.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "История звонков не найдена. Нажмите «Обновить».",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(calls, key = { it.id }) { call ->
+                    CallRow(call)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallRow(call: PmexCallRecord) {
+    val result = when {
+        call.durationMs == 0L -> when (call.hangupType.uppercase()) {
+            "MISSED", "CANCELED" -> "Пропущен"
+            "REJECTED" -> "Отклонён"
+            else -> "Не состоялся"
+        }
+        else -> "Завершён · ${formatCallDuration(call.durationMs)}"
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(44.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(if (call.callType.equals("VIDEO", true)) "▣" else "☎")
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                call.chatTitle,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "${if (call.outgoing) "Исходящий" else "Входящий"} · $result",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                    .format(Date(call.time)),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+private fun formatCallDuration(durationMs: Long): String {
+    val seconds = durationMs / 1000L
+    val minutes = seconds / 60L
+    return if (minutes > 0) "${minutes} мин ${seconds % 60} сек" else "${seconds} сек"
 }
 
 @Composable
