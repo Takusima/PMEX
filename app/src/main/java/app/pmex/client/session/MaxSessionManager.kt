@@ -749,6 +749,7 @@ class MaxSessionManager(context: Context) {
             setError("Нет активной сессии MAX")
             return
         }
+        activeChatId?.takeIf { it != chat.id }?.let(client::unsubscribeChat)
         activeChatId = chat.id
         _state.value = _state.value.copy(
             screen = PmexScreen.CONVERSATION,
@@ -763,6 +764,7 @@ class MaxSessionManager(context: Context) {
     }
 
     fun backToChats() {
+        activeChatId?.let(client::unsubscribeChat)
         activeChatId = null
         _state.value = _state.value.copy(
             screen = PmexScreen.CHAT_LIST,
