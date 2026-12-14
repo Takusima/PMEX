@@ -166,6 +166,7 @@ object Opcodes {
 
     // Misc
     const val LOAD_PARTICIPANTS_39 = 39
+    const val CHAT_OPERATION = 77
     const val MANAGE_MEMBERS = 77
     const val LOAD_COMMENTS = 91
     const val COMMENT_ON_MESSAGE = 161
