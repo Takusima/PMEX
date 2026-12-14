@@ -676,6 +676,19 @@ class MaxSessionManager(context: Context) {
         }
     }
 
+    private fun isSafeMediaSource(value: String): Boolean {
+        if (value.startsWith("data:image/", ignoreCase = true)) return true
+        val uri = runCatching { Uri.parse(value) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        if (!uri.userInfo.isNullOrBlank()) return false
+        val host = uri.host?.lowercase() ?: return false
+        return host == "oneme.ru" || host.endsWith(".oneme.ru") ||
+            host == "okcdn.ru" || host.endsWith(".okcdn.ru") ||
+            host == "ok.ru" || host.endsWith(".ok.ru") ||
+            host == "max.ru" || host.endsWith(".max.ru") ||
+            host == "mycdn.me" || host.endsWith(".mycdn.me")
+    }
+
     private fun parseMessage(map: Map<*, *>, chatId: Long): PmexMessage? {
         val id = asLong(map["id"])
         val mid = asLong(map["mid"])
@@ -687,7 +700,9 @@ class MaxSessionManager(context: Context) {
             val attach = item as? Map<*, *> ?: return@mapNotNull null
             val type = attach["_type"]?.toString() ?: return@mapNotNull null
             val mediaUrl = listOf("fileUrl", "url", "previewUrl", "previewData", "downloadUrl")
-                .firstNotNullOfOrNull { key -> attach[key]?.toString()?.takeIf { it.startsWith("https://") } }
+                .firstNotNullOfOrNull { key ->
+                    attach[key]?.toString()?.takeIf(::isSafeMediaSource)
+                }
             PmexAttachment(
                 type = type,
                 url = mediaUrl,
