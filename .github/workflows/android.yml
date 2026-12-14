@@ -80,6 +80,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout release metadata
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
       - name: Download built APK
         uses: actions/download-artifact@v8
         with:
