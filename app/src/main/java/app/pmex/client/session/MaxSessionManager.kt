@@ -110,7 +110,22 @@ data class PmexContact(
     val id: Long,
     val name: String,
     val about: String,
-    val avatarUrl: String?
+    val avatarUrl: String?,
+    val online: Boolean = false,
+    val lastSeen: Long = 0L
+)
+
+data class PmexReactionCounter(
+    val emoji: String,
+    val count: Int
+)
+
+data class PmexIncomingCall(
+    val chatId: Long,
+    val callerId: Long,
+    val conversationId: String,
+    val isVideo: Boolean,
+    val receivedAt: Long
 )
 
 data class PmexDeviceSession(
@@ -144,7 +159,9 @@ data class PmexMessage(
     val pending: Boolean = false,
     val attachments: List<PmexAttachment> = emptyList(),
     val edited: Boolean = false,
-    val replyToId: Long? = null
+    val replyToId: Long? = null,
+    val reactions: List<PmexReactionCounter> = emptyList(),
+    val myReaction: String? = null
 )
 
 data class PmexUiState(
@@ -168,6 +185,9 @@ data class PmexUiState(
     val stickersLoading: Boolean = false,
     val calls: List<PmexCallRecord> = emptyList(),
     val callsLoading: Boolean = false,
+    val typingUserIds: Set<Long> = emptySet(),
+    val incomingCall: PmexIncomingCall? = null,
+    val readMarks: Map<Long, Long> = emptyMap(),
     val isRecordingVoice: Boolean = false,
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
@@ -484,6 +504,13 @@ class MaxSessionManager(context: Context) {
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
+            Opcodes.NOTIF_TYPING -> handleTypingPush(payload)
+            Opcodes.NOTIF_PRESENCE -> handlePresencePush(payload)
+            Opcodes.NOTIF_REACTION -> handleReactionPush(payload)
+            Opcodes.NOTIF_MSG_DELETE -> handleMessageDeletePush(payload)
+            Opcodes.NOTIF_MSG_DELETE_RANGE -> handleMessageDeleteRangePush(payload)
+            Opcodes.NOTIF_READ -> handleReadPush(payload)
+            Opcodes.NOTIF_INCOMING_CALL -> handleIncomingCallPush(payload)
         }
     }
 
@@ -755,6 +782,8 @@ class MaxSessionManager(context: Context) {
             screen = PmexScreen.CONVERSATION,
             activeChat = chat,
             messages = emptyList(),
+            typingUserIds = emptySet(),
+            incomingCall = null,
             loading = true,
             error = null
         )
@@ -770,6 +799,8 @@ class MaxSessionManager(context: Context) {
             screen = PmexScreen.CHAT_LIST,
             activeChat = null,
             messages = emptyList(),
+            typingUserIds = emptySet(),
+            incomingCall = null,
             error = null
         )
     }
@@ -824,6 +855,119 @@ class MaxSessionManager(context: Context) {
             }.sortedByDescending { it.lastEventTime }
             _state.value = _state.value.copy(chats = chats)
         }
+    }
+
+    private fun handleTypingPush(payload: Map<String, Any?>) {
+        val chatId = asLong(payload["chatId"])
+        val userId = asLong(payload["userId"])
+        if (chatId <= 0L || userId <= 0L || chatId != activeChatId) return
+        _state.value = _state.value.copy(typingUserIds = _state.value.typingUserIds + userId)
+        scope.launch {
+            delay(5500L)
+            if (activeChatId == chatId) {
+                _state.value = _state.value.copy(
+                    typingUserIds = _state.value.typingUserIds - userId
+                )
+            }
+        }
+    }
+
+    private fun handlePresencePush(payload: Map<String, Any?>) {
+        val userId = asLong(payload["userId"])
+        if (userId <= 0L) return
+        val presence = payload["presence"] as? Map<*, *> ?: emptyMap<Any?, Any?>()
+        val online = asLong(presence["status"]) == 1L
+        val seen = asLong(presence["seen"])
+        _state.value = _state.value.copy(
+            contacts = _state.value.contacts.map { contact ->
+                if (contact.id == userId) contact.copy(online = online, lastSeen = seen) else contact
+            }
+        )
+    }
+
+    private fun handleReactionPush(payload: Map<String, Any?>) {
+        val chatId = asLong(payload["chatId"])
+        val messageId = asLong(payload["messageId"])
+        val info = payload["reactionInfo"] as? Map<*, *> ?: return
+        if (messageId <= 0L) return
+        val counters = (info["counters"] as? List<*>)?.mapNotNull { item ->
+            val counter = item as? Map<*, *> ?: return@mapNotNull null
+            val emoji = counter["reaction"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            PmexReactionCounter(emoji, asLong(counter["count"]).toInt().coerceAtLeast(0))
+        }.orEmpty()
+        val myReaction = info["yourReaction"]?.toString()?.takeIf { it.isNotBlank() }
+        fun update(items: List<PmexMessage>) = items.map { message ->
+            if (message.id == messageId && (chatId == 0L || message.chatId == chatId)) {
+                message.copy(reactions = counters, myReaction = myReaction)
+            } else message
+        }
+        _state.value = _state.value.copy(
+            messages = update(_state.value.messages),
+            searchResults = update(_state.value.searchResults),
+            mediaMessages = update(_state.value.mediaMessages)
+        )
+    }
+
+    private fun handleMessageDeletePush(payload: Map<String, Any?>) {
+        val chatId = asLong(payload["chatId"])
+        val ids = buildSet {
+            (payload["messageIds"] as? List<*>)?.forEach { asLong(it).takeIf { id -> id > 0L }?.let(::add) }
+            asLong(payload["messageId"]).takeIf { it > 0L }?.let(::add)
+        }
+        if (ids.isEmpty()) return
+        fun retain(items: List<PmexMessage>) = items.filterNot {
+            it.id in ids && (chatId == 0L || it.chatId == chatId)
+        }
+        _state.value = _state.value.copy(
+            messages = retain(_state.value.messages),
+            searchResults = retain(_state.value.searchResults),
+            mediaMessages = retain(_state.value.mediaMessages)
+        )
+    }
+
+    private fun handleMessageDeleteRangePush(payload: Map<String, Any?>) {
+        val chatId = asLong(payload["chatId"])
+        val ids = (payload["messageIds"] as? List<*>)?.mapNotNull {
+            asLong(it).takeIf { id -> id > 0L }
+        }?.toSet().orEmpty()
+        if (ids.isEmpty()) return
+        fun retain(items: List<PmexMessage>) = items.filterNot {
+            it.id in ids && (chatId == 0L || it.chatId == chatId)
+        }
+        _state.value = _state.value.copy(
+            messages = retain(_state.value.messages),
+            searchResults = retain(_state.value.searchResults),
+            mediaMessages = retain(_state.value.mediaMessages)
+        )
+    }
+
+    private fun handleReadPush(payload: Map<String, Any?>) {
+        val chatId = asLong(payload["chatId"])
+        val mark = asLong(payload["mark"])
+        if (chatId <= 0L || mark <= 0L) return
+        _state.value = _state.value.copy(
+            readMarks = _state.value.readMarks + (chatId to mark)
+        )
+    }
+
+    private fun handleIncomingCallPush(payload: Map<String, Any?>) {
+        val chatId = asLong(payload["chatId"])
+        val callerId = asLong(payload["userId"] ?: payload["callerId"])
+        val conversationId = payload["conversationId"]?.toString().orEmpty()
+        if (chatId <= 0L || conversationId.isBlank()) return
+        _state.value = _state.value.copy(
+            incomingCall = PmexIncomingCall(
+                chatId = chatId,
+                callerId = callerId,
+                conversationId = conversationId,
+                isVideo = payload["isVideo"] == true,
+                receivedAt = System.currentTimeMillis()
+            )
+        )
+    }
+
+    fun dismissIncomingCall() {
+        _state.value = _state.value.copy(incomingCall = null)
     }
 
     private fun isSafeMediaSource(value: String): Boolean {
@@ -883,7 +1027,14 @@ class MaxSessionManager(context: Context) {
             outgoing = senderId == 0L || senderId == viewerId,
             attachments = parsedAttachments,
             edited = map["status"]?.toString() == "EDITED",
-            replyToId = asLong(link?.get("messageId")).takeIf { it > 0L }
+            replyToId = asLong(link?.get("messageId")).takeIf { it > 0L },
+            reactions = ((map["reactionInfo"] as? Map<*, *>)?.get("counters") as? List<*>)?.mapNotNull { item ->
+                val counter = item as? Map<*, *> ?: return@mapNotNull null
+                val emoji = counter["reaction"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                PmexReactionCounter(emoji, asLong(counter["count"]).toInt().coerceAtLeast(0))
+            }.orEmpty(),
+            myReaction = (map["reactionInfo"] as? Map<*, *>)?.get("yourReaction")?.toString()
+                ?.takeIf { it.isNotBlank() }
         )
     }
 
