@@ -19,6 +19,9 @@ updates:
       # This BOM resolves Compose artifacts requiring API 37 / AGP 9.1.
       - dependency-name: "androidx.compose:compose-bom"
         versions: [">= 2026.12.00"]
+      # OkHttp 5.5.1 pulls an Android artifact requiring compileSdk 37.
+      - dependency-name: "com.squareup.okhttp3:okhttp"
+        versions: [">= 5.0.0"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
