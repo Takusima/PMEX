@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pmex.client.session.MaxSessionManager
 import app.pmex.client.session.PmexChat
+import app.pmex.client.session.PmexContact
 import app.pmex.client.session.PmexMessage
 import app.pmex.client.session.PmexScreen
 import app.pmex.client.session.PmexUiState
@@ -222,10 +223,10 @@ fun PMEXApp(
                 onOpenProtection = { showProtection = true },
                 onLogout = session::logout
             )
-            selectedTab == MainTab.CONTACTS -> EmptyTabScreen(
+            selectedTab == MainTab.CONTACTS -> ContactsScreen(
                 modifier = Modifier.padding(padding),
-                title = "Контакты",
-                description = "Раздел контактов пока не подключён к сетевому модулю PMEX."
+                contacts = state.contacts,
+                onRefresh = session::refreshContacts
             )
             selectedTab == MainTab.CALLS -> EmptyTabScreen(
                 modifier = Modifier.padding(padding),
@@ -590,6 +591,84 @@ private fun SettingsScreen(
 
         TextButton(onClick = onLogout, modifier = Modifier.fillMaxWidth()) {
             Text("Выйти из аккаунта")
+        }
+    }
+}
+
+@Composable
+private fun ContactsScreen(
+    modifier: Modifier,
+    contacts: List<PmexContact>,
+    onRefresh: () -> Unit
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val visible = if (query.isBlank()) contacts else contacts.filter {
+        it.name.contains(query, ignoreCase = true) ||
+            it.about.contains(query, ignoreCase = true) ||
+            it.id.toString().contains(query)
+    }
+
+    Column(modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Контакты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onRefresh) { Text("Обновить") }
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            placeholder = { Text("Поиск контактов") },
+            singleLine = true
+        )
+        if (visible.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (contacts.isEmpty()) "MAX пока не вернул контакты участников чатов."
+                    else "Контакты не найдены.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(visible, key = { it.id }) { contact ->
+                    ContactRow(contact)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactRow(contact: PmexContact) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(48.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                contact.name.trim().take(1).uppercase().ifBlank { "?" },
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                style = MaterialTheme.typography.titleLarge
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(contact.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                contact.about.ifBlank { "ID ${contact.id}" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
