@@ -11,6 +11,8 @@ import app.pmex.client.storage.secure.AndroidEncryptedPayloadCodec
 import app.pmex.client.storage.secure.KeystoreSecureTokenStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +42,18 @@ data class PmexContact(
     val avatarUrl: String?
 )
 
+data class PmexCallRecord(
+    val id: Long,
+    val chatId: Long,
+    val chatTitle: String,
+    val time: Long,
+    val callType: String,
+    val durationMs: Long,
+    val hangupType: String,
+    val peerId: Long,
+    val outgoing: Boolean
+)
+
 data class PmexMessage(
     val id: Long,
     val cid: Long,
@@ -60,6 +74,8 @@ data class PmexUiState(
     val error: String? = null,
     val chats: List<PmexChat> = emptyList(),
     val contacts: List<PmexContact> = emptyList(),
+    val calls: List<PmexCallRecord> = emptyList(),
+    val callsLoading: Boolean = false,
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
     val searchResults: List<PmexMessage> = emptyList(),
@@ -264,6 +280,7 @@ class MaxSessionManager(context: Context) {
                 handleChatsPayload(payload)
             }
             Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
+            Opcodes.CALL_HISTORY -> handleCallHistoryPayload(payload)
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
@@ -712,6 +729,71 @@ class MaxSessionManager(context: Context) {
                 _state.value = PmexUiState(
                     status = "Ошибка очистки сессии",
                     error = "Не удалось безопасно удалить сохранённую сессию."
+                )
+            }
+        }
+    }
+
+    fun refreshCalls() {
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        val chats = _state.value.chats.take(20)
+        if (chats.isEmpty()) {
+            _state.value = _state.value.copy(calls = emptyList(), callsLoading = false)
+            return
+        }
+        _state.value = _state.value.copy(calls = emptyList(), callsLoading = true, error = null)
+        scope.launch {
+            val records = chats.map { chat ->
+                async {
+                    val frame = client.request(
+                        Opcodes.CALL_HISTORY,
+                        mapOf(
+                            "chatId" to MsgPack.BigInt(chat.id),
+                            "count" to 50
+                        ),
+                        timeoutMs = 7000
+                    )
+                    parseCallHistory(frame?.payload, chat)
+                }
+            }.awaitAll().flatten()
+            _state.value = _state.value.copy(
+                calls = records.distinctBy { it.id }.sortedByDescending { it.time },
+                callsLoading = false
+            )
+        }
+    }
+
+    private fun parseCallHistory(
+        payload: Map<String, Any?>?,
+        chat: PmexChat
+    ): List<PmexCallRecord> {
+        val history = payload?.get("history") as? List<*> ?: return emptyList()
+        return history.flatMap { entry ->
+            val item = entry as? Map<*, *> ?: return@flatMap emptyList()
+            val message = item["message"] as? Map<*, *> ?: return@flatMap emptyList()
+            val senderId = asLong(message["sender"] ?: message["userId"])
+            val messageId = asLong(message["id"])
+            val time = asLong(message["time"])
+            val attaches = message["attaches"] as? List<*> ?: emptyList<Any?>()
+            attaches.mapNotNull { rawAttach ->
+                val attach = rawAttach as? Map<*, *> ?: return@mapNotNull null
+                if (attach["_type"]?.toString() != "CALL") return@mapNotNull null
+                val id = messageId
+                if (id <= 0L) return@mapNotNull null
+                val contactIds = attach["contactIds"] as? List<*>
+                PmexCallRecord(
+                    id = id,
+                    chatId = asLong(item["chatId"]).takeIf { it != 0L } ?: chat.id,
+                    chatTitle = chat.title,
+                    time = time,
+                    callType = attach["callType"]?.toString() ?: "AUDIO",
+                    durationMs = asLong(attach["duration"]).coerceAtLeast(0L),
+                    hangupType = attach["hangupType"]?.toString() ?: "UNKNOWN",
+                    peerId = contactIds?.firstOrNull()?.let(::asLong) ?: senderId,
+                    outgoing = senderId == _state.value.viewerId
                 )
             }
         }
