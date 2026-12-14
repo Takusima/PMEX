@@ -1,5 +1,8 @@
 package app.pmex.client.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -218,6 +221,7 @@ fun PMEXApp(
                 onForward = session::forwardMessage,
                 onSearch = session::searchMessages,
                 onClearSearch = session::clearMessageSearch,
+                onAttach = session::sendFile,
                 onRefresh = session::retryConnection
             )
             selectedTab == MainTab.SETTINGS -> SettingsScreen(
@@ -839,8 +843,13 @@ private fun ConversationScreen(
     onForward: (PmexMessage, Long) -> Unit,
     onSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
+    onAttach: (Uri) -> Unit,
     onRefresh: () -> Unit
 ) {
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> uri?.let(onAttach) }
+    )
     val listState = rememberLazyListState()
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -946,6 +955,12 @@ private fun ConversationScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = { filePicker.launch(arrayOf("*/*")) },
+                enabled = state.authenticated
+            ) {
+                Text("＋", style = MaterialTheme.typography.titleLarge)
+            }
             OutlinedTextField(
                 value = draft,
                 onValueChange = onDraftChange,
