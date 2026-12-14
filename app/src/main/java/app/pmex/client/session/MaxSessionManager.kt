@@ -188,6 +188,8 @@ data class PmexUiState(
     val typingUserIds: Set<Long> = emptySet(),
     val incomingCall: PmexIncomingCall? = null,
     val readMarks: Map<Long, Long> = emptyMap(),
+    val pinnedChatIds: Set<Long> = emptySet(),
+    val mutedChatIds: Set<Long> = emptySet(),
     val isRecordingVoice: Boolean = false,
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
@@ -1956,6 +1958,70 @@ class MaxSessionManager(context: Context) {
             )
         }
         _state.value = _state.value.copy(folders = folders, foldersLoading = false)
+    }
+
+    fun operateChat(chat: PmexChat, operation: String) {
+        if (operation !in setOf("pin", "archive", "mute", "read")) return
+        val viewerId = _state.value.viewerId
+        if (!client.isAuthed() || viewerId <= 0L) {
+            setError("Нет подтверждённой сессии MAX.")
+            return
+        }
+        scope.launch {
+            val response = client.request(
+                Opcodes.CHAT_OPERATION,
+                mapOf(
+                    "operation" to operation,
+                    "chatId" to MsgPack.BigInt(chat.id),
+                    "userIds" to listOf(MsgPack.BigInt(viewerId))
+                ),
+                timeoutMs = 12000
+            )
+            if (response?.cmd != 1) {
+                _state.value = _state.value.copy(error = "MAX не подтвердил действие с чатом.")
+                return@launch
+            }
+            val current = _state.value
+            val updated = when (operation) {
+                "pin" -> current.copy(pinnedChatIds = current.pinnedChatIds + chat.id, error = null)
+                "archive" -> current.copy(chats = current.chats.filterNot { it.id == chat.id }, error = null)
+                "mute" -> current.copy(mutedChatIds = current.mutedChatIds + chat.id, error = null)
+                "read" -> current.copy(
+                    chats = current.chats.map { if (it.id == chat.id) it.copy(unreadCount = 0) else it },
+                    error = null
+                )
+                else -> current
+            }
+            _state.value = updated.copy(
+                chats = updated.chats.sortedWith(
+                    compareByDescending<PmexChat> { it.id in updated.pinnedChatIds }
+                        .thenByDescending { it.lastEventTime }
+                )
+            )
+        }
+    }
+
+    fun markConversationRead(message: PmexMessage) {
+        if (!client.isAuthed() || message.id <= 0L) return
+        scope.launch {
+            val response = client.request(
+                Opcodes.MARK_READ,
+                mapOf(
+                    "type" to "READ_MESSAGE",
+                    "chatId" to MsgPack.BigInt(message.chatId),
+                    "messageId" to message.id.toString(),
+                    "mark" to MsgPack.BigInt(message.time)
+                ),
+                timeoutMs = 8000
+            )
+            if (response?.cmd == 1) {
+                _state.value = _state.value.copy(
+                    chats = _state.value.chats.map {
+                        if (it.id == message.chatId) it.copy(unreadCount = 0) else it
+                    }
+                )
+            }
+        }
     }
 
     fun showChat(chat: PmexChat, visible: Boolean) {
