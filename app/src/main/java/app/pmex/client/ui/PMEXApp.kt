@@ -69,9 +69,10 @@ import app.pmex.client.session.PmexScreen
 import app.pmex.client.session.PmexUiState
 
 private enum class MainTab(val label: String, val marker: String) {
-    CONTACTS("Контакты", "●"),
-    CALLS("Звонки", "☎"),
     CHATS("Чаты", "▣"),
+    CALLS("Звонки", "☎"),
+    CONTACTS("Контакты", "●"),
+    DIGITAL_ID("Цифровой ID", "▤"),
     SETTINGS("Настройки", "⚙")
 }
 
@@ -84,6 +85,7 @@ fun PMEXApp(
 ) {
     val state by session.state.collectAsStateWithLifecycle()
     var showProtection by rememberSaveable { mutableStateOf(false) }
+    var featurePage by rememberSaveable { mutableStateOf<MaxFeaturePage?>(null) }
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.CHATS) }
     var phone by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
@@ -96,36 +98,45 @@ fun PMEXApp(
 
     Scaffold(
         topBar = {
-            if (state.authenticated || state.screen == PmexScreen.CONVERSATION || showProtection) {
+            if (state.authenticated || state.screen == PmexScreen.CONVERSATION || showProtection || featurePage != null) {
                 TopAppBar(
                     title = {
                         Text(
                             text = when {
                                 showProtection -> "Защита"
+                                featurePage != null -> featurePage!!.title
                                 state.screen == PmexScreen.CONVERSATION -> state.activeChat?.title ?: "Чат"
-                                selectedTab == MainTab.CONTACTS -> "Контакты"
-                                selectedTab == MainTab.CALLS -> "Звонки"
-                                selectedTab == MainTab.SETTINGS -> "Настройки"
-                                else -> "Чаты"
+                                else -> selectedTab.label
                             },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
                     navigationIcon = {
-                        if (showProtection || state.screen == PmexScreen.CONVERSATION) {
+                        if (showProtection || featurePage != null || state.screen == PmexScreen.CONVERSATION) {
                             IconButton(onClick = {
-                                if (showProtection) showProtection = false else session.backToChats()
+                                when {
+                                    showProtection -> showProtection = false
+                                    featurePage != null -> featurePage = null
+                                    else -> session.backToChats()
+                                }
                             }) {
                                 Text("‹", style = MaterialTheme.typography.headlineMedium)
                             }
+                        }
+                    },
+                    actions = {
+                        if (state.screen == PmexScreen.CONVERSATION && featurePage == null) {
+                            IconButton(onClick = { featurePage = MaxFeaturePage.CHAT_PROFILE }) { Text("ⓘ") }
+                        } else if (selectedTab == MainTab.SETTINGS && featurePage == null && state.authenticated) {
+                            IconButton(onClick = { featurePage = MaxFeaturePage.PROFILE }) { Text("●") }
                         }
                     }
                 )
             }
         },
         bottomBar = {
-            if (state.authenticated && state.screen != PmexScreen.CONVERSATION && !showProtection) {
+            if (state.authenticated && state.screen != PmexScreen.CONVERSATION && !showProtection && featurePage == null) {
                 NavigationBar {
                     MainTab.values().forEach { tab ->
                         NavigationBarItem(
@@ -186,6 +197,17 @@ fun PMEXApp(
                 error = state.error,
                 onSubmit = { session.submitPassword(password) }
             )
+            featurePage != null -> MaxFeatureScreen(
+                page = featurePage!!,
+                state = state,
+                onNavigate = { featurePage = it },
+                onSaveProfile = session::saveProfile,
+                onRefreshFolders = session::refreshFolders,
+                onLoadMembers = {
+                    state.activeChat?.let(session::loadChatMembers)
+                },
+                onLogout = session::logout
+            )
             state.screen == PmexScreen.CONVERSATION -> ConversationScreen(
                 modifier = Modifier.padding(padding),
                 state = state,
@@ -224,10 +246,22 @@ fun PMEXApp(
                 onAttach = session::sendFile,
                 onRefresh = session::retryConnection
             )
-            selectedTab == MainTab.SETTINGS -> SettingsScreen(
-                modifier = Modifier.padding(padding),
-                viewerId = state.viewerId,
-                onOpenProtection = { showProtection = true },
+            selectedTab == MainTab.SETTINGS -> MaxFeatureScreen(
+                page = MaxFeaturePage.SETTINGS_LIST,
+                state = state,
+                onNavigate = { featurePage = it },
+                onSaveProfile = session::saveProfile,
+                onRefreshFolders = session::refreshFolders,
+                onLoadMembers = { state.activeChat?.let(session::loadChatMembers) },
+                onLogout = session::logout
+            )
+            selectedTab == MainTab.DIGITAL_ID -> MaxFeatureScreen(
+                page = MaxFeaturePage.DIGITAL_ID,
+                state = state,
+                onNavigate = { featurePage = it },
+                onSaveProfile = session::saveProfile,
+                onRefreshFolders = session::refreshFolders,
+                onLoadMembers = { state.activeChat?.let(session::loadChatMembers) },
                 onLogout = session::logout
             )
             selectedTab == MainTab.CONTACTS -> ContactsScreen(
@@ -246,7 +280,9 @@ fun PMEXApp(
                 state = state,
                 onOpenChat = session::openChat,
                 onRefresh = session::refreshChats,
-                onReconnect = session::retryConnection
+                onReconnect = session::retryConnection,
+                onOpenFolders = { featurePage = MaxFeaturePage.FOLDERS },
+                onNewMessage = { featurePage = MaxFeaturePage.START_CONVERSATION }
             )
         }
     }
