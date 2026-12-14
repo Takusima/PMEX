@@ -464,7 +464,7 @@ private fun QrLoginScreen(
                 contentDescription = "QR-код авторизации MAX",
                 modifier = Modifier.size(260.dp)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color.WHITE)
+                    .background(androidx.compose.ui.graphics.Color.White)
                     .padding(8.dp)
             )
         } else {
