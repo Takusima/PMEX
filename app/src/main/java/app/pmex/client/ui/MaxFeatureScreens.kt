@@ -25,6 +25,7 @@ import java.util.Date
 enum class MaxFeaturePage(val title: String) {
     PROFILE("Профиль"), PROFILE_EDIT("Редактировать профиль"), DIGITAL_ID("Цифровой ID"),
     STICKERS("Стикеры"), SETTINGS_LIST("Настройки"), SETTINGS_NOTIFICATIONS("Уведомления"), SETTINGS_PRIVACY("Приватность"),
+    SETTINGS_BLOCKED("Заблокированные контакты"),
     SETTINGS_TWO_FACTOR("Пароль для входа"), SETTINGS_MEDIA("Медиа"), SETTINGS_STORAGE("Память"),
     SETTINGS_DEVICES("Устройства"), SETTINGS_MESSAGES("Сообщения"), SETTINGS_APPEARANCE("Оформление"),
     SETTINGS_LANGUAGE("Язык"), SETTINGS_RINGTONES("Звуки"), SETTINGS_STICKERS("Стикеры"),
