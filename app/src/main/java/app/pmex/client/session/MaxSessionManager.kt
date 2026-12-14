@@ -273,7 +273,6 @@ class MaxSessionManager(context: Context) {
                 handleChatsPayload(payload)
             }
             Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
-            Opcodes.CONTACTS_PRESENCE -> handlePresencePayload(payload)
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
@@ -461,7 +460,6 @@ class MaxSessionManager(context: Context) {
             .toList()
         if (ids.isNotEmpty() && client.isAuthed()) {
             client.loadContacts(ids)
-            client.loadPresence(ids)
         }
     }
 
@@ -493,11 +491,6 @@ class MaxSessionManager(context: Context) {
             )
         }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
         _state.value = _state.value.copy(contacts = contacts)
-    }
-
-    private fun handlePresencePayload(payload: Map<String, Any?>) {
-        // MAX presence is currently retained as timestamps only in the protocol.
-        // Contact rows show profile data without guessing online state.
     }
 
     fun openChat(chat: PmexChat) {
