@@ -19,7 +19,6 @@ class MaxClient(
     private val locale: String = java.util.Locale.getDefault().language
 ) {
     companion object {
-        private const val TAG = "MaxClient"
         private const val GENERIC_USER_AGENT =
             "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
     }
@@ -29,7 +28,7 @@ class MaxClient(
     private var loggedIn = false
     private var savedAuth: Map<String, Any?>? = null
     private var awaitingLoginConfig = false
-    @Volatile private var privacyModeEnabled = false
+    @Volatile private var privacyModeEnabled = true
 
     /** Mask optional device fingerprint fields sent during LOGIN. */
     fun setPrivacyMode(enabled: Boolean) {
@@ -55,7 +54,6 @@ class MaxClient(
                 ) {
                     loggedIn = true
                     _authed.value = true
-                    println("[$TAG] AUTH_SYNC ok, session authenticated")
                 }
             }
         }
@@ -135,7 +133,6 @@ class MaxClient(
         awaitingLoginConfig = false
         loggedIn = false
         _authed.value = false
-        println("[$TAG] Connected, sending LOGIN")
         sendLogin()
     }
 
@@ -147,7 +144,6 @@ class MaxClient(
         val auth = savedAuth ?: return
         val token = auth["token"]?.toString() ?: return
 
-        println("[$TAG] Got LOGIN config, sending AUTH_SYNC (19) with token")
 
         // Web client: th.cmd(19,{token:c.savedAuth.token,chatsCount:50,lastLogin:...,interactive:...})
         val seq = nextSeq()
