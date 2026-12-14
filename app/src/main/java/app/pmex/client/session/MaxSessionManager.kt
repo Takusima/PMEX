@@ -1,9 +1,10 @@
 package app.pmex.client.session
 
 import android.content.Context
-import android.os.Build
+import android.database.Cursor
+import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Base64
-import android.webkit.WebSettings
 import com.freemax.api.MaxClient
 import com.freemax.api.protocol.MsgPack
 import com.freemax.api.protocol.Opcodes
@@ -13,6 +14,8 @@ import app.pmex.client.storage.secure.AndroidEncryptedPayloadCodec
 import app.pmex.client.storage.secure.KeystoreSecureTokenStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,9 +23,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.util.Locale
-import java.util.TimeZone
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.UUID
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.first
 
 enum class PmexScreen {
     PHONE, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
@@ -33,7 +38,27 @@ data class PmexChat(
     val title: String,
     val preview: String,
     val lastEventTime: Long,
-    val unreadCount: Int
+    val unreadCount: Int,
+    val participantIds: List<Long> = emptyList()
+)
+
+data class PmexContact(
+    val id: Long,
+    val name: String,
+    val about: String,
+    val avatarUrl: String?
+)
+
+data class PmexCallRecord(
+    val id: Long,
+    val chatId: Long,
+    val chatTitle: String,
+    val time: Long,
+    val callType: String,
+    val durationMs: Long,
+    val hangupType: String,
+    val peerId: Long,
+    val outgoing: Boolean
 )
 
 data class PmexMessage(
@@ -55,8 +80,12 @@ data class PmexUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val chats: List<PmexChat> = emptyList(),
+    val contacts: List<PmexContact> = emptyList(),
+    val calls: List<PmexCallRecord> = emptyList(),
+    val callsLoading: Boolean = false,
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
+    val searchResults: List<PmexMessage> = emptyList(),
     val viewerId: Long = 0L
 )
 
@@ -75,20 +104,15 @@ class MaxSessionManager(context: Context) {
     private val client = run {
         // Never allow frame payloads, raw frames or message content into Logcat.
         MaxWebSocket.debug = false
-        val metrics = appContext.resources.displayMetrics
-        val screen = "${metrics.widthPixels}x${metrics.heightPixels} ${metrics.densityDpi}dpi"
-        val userAgent = runCatching { WebSettings.getDefaultUserAgent(appContext) }
-            .getOrDefault("Mozilla/5.0 (Linux; Android) AppleWebKit/537.36")
         MaxClient(
             scope = scope,
             stableDeviceId = deviceId,
-            deviceName = listOf(Build.MANUFACTURER, Build.MODEL)
-                .filter { it.isNotBlank() }.distinct().joinToString(" ").ifBlank { "Android device" },
-            osVersion = "Android ${Build.VERSION.RELEASE}",
-            browserUserAgent = userAgent,
-            screen = screen,
-            timezone = TimeZone.getDefault().id,
-            locale = Locale.getDefault().toLanguageTag()
+            deviceName = "Android device",
+            osVersion = "Android",
+            browserUserAgent = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36",
+            screen = "unknown",
+            timezone = "UTC",
+            locale = "ru"
         )
     }
 
@@ -262,7 +286,9 @@ class MaxSessionManager(context: Context) {
                 }
                 handleChatsPayload(payload)
             }
+            Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
+            Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
         }
     }
@@ -404,6 +430,7 @@ class MaxSessionManager(context: Context) {
             },
             error = null
         )
+        loadContactsFromKnownChats(chats)
     }
 
     private fun parseChat(map: Map<*, *>): PmexChat? {
@@ -424,13 +451,60 @@ class MaxSessionManager(context: Context) {
             } else {
                 map["description"]?.toString().orEmpty()
             }
+        val participants = map["participants"] as? Map<*, *>
+        val participantIds = participants?.keys?.mapNotNull {
+            it.toString().toLongOrNull()
+        }.orEmpty()
         return PmexChat(
             id = id,
             title = title,
             preview = preview,
             lastEventTime = asLong(map["lastEventTime"]),
-            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0)
+            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0),
+            participantIds = participantIds
         )
+    }
+
+    private fun loadContactsFromKnownChats(chats: List<PmexChat>) {
+        val ids = chats.asSequence()
+            .flatMap { it.participantIds.asSequence() }
+            .filter { it > 0L && it != _state.value.viewerId }
+            .distinct()
+            .take(500)
+            .toList()
+        if (ids.isNotEmpty() && client.isAuthed()) {
+            client.loadContacts(ids)
+        }
+    }
+
+    fun refreshContacts() {
+        loadContactsFromKnownChats(_state.value.chats)
+    }
+
+    private fun handleContactsPayload(payload: Map<String, Any?>) {
+        val rawContacts = payload["contacts"] as? List<*> ?: return
+        val contacts = rawContacts.mapNotNull { item ->
+            val contact = item as? Map<*, *> ?: return@mapNotNull null
+            val id = asLong(contact["id"])
+            if (id <= 0L) return@mapNotNull null
+            val names = contact["names"] as? List<*>
+            val name = names.orEmpty().mapNotNull { entry ->
+                val field = entry as? Map<*, *> ?: return@mapNotNull null
+                val value = field["name"]?.toString()?.trim().orEmpty()
+                if (value.isBlank()) null else field["type"]?.toString() to value
+            }.let { values ->
+                values.firstOrNull { it.first == "FULL_NAME" }?.second
+                    ?: values.joinToString(" ") { it.second }.ifBlank { "Пользователь $id" }
+            }
+            val picture = contact["picture"] as? Map<*, *>
+            PmexContact(
+                id = id,
+                name = name,
+                about = contact["about"]?.toString().orEmpty(),
+                avatarUrl = picture?.get("url")?.toString()?.takeIf { it.startsWith("https://") }
+            )
+        }.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+        _state.value = _state.value.copy(contacts = contacts)
     }
 
     fun openChat(chat: PmexChat) {
@@ -474,6 +548,21 @@ class MaxSessionManager(context: Context) {
         )
     }
 
+    private fun handleSearchMessagesPayload(payload: Map<String, Any?>) {
+        val chatId = activeChatId ?: return
+        val rawResults = payload["result"] as? List<*> ?: emptyList<Any?>()
+        val parsed = rawResults.mapNotNull { item ->
+            val result = item as? Map<*, *> ?: return@mapNotNull null
+            val message = result["message"] as? Map<*, *> ?: result
+            parseMessage(message, chatId)
+        }.sortedByDescending { it.time }
+        _state.value = _state.value.copy(
+            searchResults = parsed,
+            loading = false,
+            error = null
+        )
+    }
+
     private fun handleMessagePush(payload: Map<String, Any?>) {
         val chatId = asLong(payload["chatId"])
         val rawMessage = payload["message"] as? Map<*, *> ?: payload
@@ -503,7 +592,7 @@ class MaxSessionManager(context: Context) {
         val mid = asLong(map["mid"])
         val cid = asLong(map["cid"])
         if (id == 0L && mid == 0L && cid == 0L) return null
-        val senderId = asLong(map["userId"])
+        val senderId = asLong(map["userId"] ?: map["sender"])
         val attaches = map["attaches"] as? List<*>
         val text = map["text"]?.toString()?.takeIf { it.isNotBlank() }
             ?: if (!attaches.isNullOrEmpty()) "Вложение" else ""
@@ -534,7 +623,184 @@ class MaxSessionManager(context: Context) {
         return merged.values.sortedBy { it.time }
     }
 
-    fun sendText(text: String) {
+    fun searchMessages(query: String) {
+        val chatId = activeChatId ?: return
+        val value = query.trim()
+        if (value.isBlank()) {
+            clearMessageSearch()
+            return
+        }
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(searchResults = emptyList(), loading = true, error = null)
+        client.searchMessages(chatId, value)
+    }
+
+    fun clearMessageSearch() {
+        _state.value = _state.value.copy(searchResults = emptyList())
+    }
+
+    fun sendFile(uri: Uri) {
+        val chatId = activeChatId ?: return
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(loading = true, error = null)
+        scope.launch {
+            var attachAck: kotlinx.coroutines.Deferred<WsFrame>? = null
+            try {
+                val name = queryDisplayName(uri).orEmpty().ifBlank { "attachment.bin" }
+                    .replace("\\", "_")
+                    .replace("/", "_")
+                    .replace("\r", "_")
+                    .replace("\n", "_")
+                    .replace("\"", "_")
+                val size = queryFileSize(uri)
+                require(size in 1..(50L * 1024L * 1024L)) {
+                    "Размер файла должен быть от 1 байта до 50 МБ."
+                }
+                val extension = name.substringAfterLast('.', "bin")
+                    .lowercase().take(12).ifBlank { "bin" }
+                val slot = client.request(
+                    Opcodes.FILE_UPLOAD_SLOT,
+                    mapOf("name" to name, "size" to size, "ext" to extension, "count" to 1),
+                    timeoutMs = 15000
+                )?.payload ?: error("MAX не выдал ссылку для загрузки файла.")
+                val info = (slot["info"] as? List<*>)?.firstOrNull() as? Map<*, *>
+                    ?: error("MAX вернул неверный ответ загрузки файла.")
+                val uploadUrl = info["url"]?.toString().orEmpty()
+                val fileId = info["fileId"]?.toString().orEmpty()
+                val token = info["token"]?.toString().orEmpty()
+                require(fileId.isNotBlank() && token.isNotBlank()) {
+                    "MAX не вернул идентификатор или токен файла."
+                }
+                val pendingAttach = scope.async {
+                    withTimeout(30000) {
+                        client.frames.first {
+                            it.opcode == Opcodes.NOTIF_ATTACH && it.cmd == 0
+                        }
+                    }
+                }
+                attachAck = pendingAttach
+                uploadFile(uri, uploadUrl, name, size)
+                pendingAttach.await()
+                client.sendMessage(
+                    chatId = chatId,
+                    text = "",
+                    postId = System.currentTimeMillis(),
+                    attaches = listOf(
+                        mapOf(
+                            "_type" to "FILE",
+                            "fileId" to fileId,
+                            "token" to token,
+                            "name" to name,
+                            "size" to size
+                        )
+                    )
+                )
+                _state.value = _state.value.copy(loading = false, error = null)
+            } catch (error: Exception) {
+                attachAck?.cancel()
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = error.message ?: "Не удалось отправить файл."
+                )
+            }
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        var cursor: Cursor? = null
+        return try {
+            cursor = appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )
+            if (cursor?.moveToFirst() == true) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index) else null
+            } else null
+        } finally {
+            cursor?.close()
+        }
+    }
+
+    private fun queryFileSize(uri: Uri): Long {
+        val resolver = appContext.contentResolver
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (index >= 0 && !cursor.isNull(index)) {
+                    cursor.getLong(index).takeIf { it > 0L }?.let { return it }
+                }
+            }
+        }
+        return resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            ?: throw IllegalArgumentException("Не удалось определить размер файла.")
+    }
+
+    private fun uploadFile(uri: Uri, uploadUrl: String, name: String, size: Long) {
+        val url = URL(uploadUrl)
+        require(
+            url.protocol.equals("https", true) &&
+                (url.host.equals("oneme.ru", true) || url.host.endsWith(".oneme.ru", true))
+        ) { "MAX вернул недоверенный адрес загрузки." }
+
+        val boundary = "PMEX-${UUID.randomUUID()}"
+        val safeName = name.replace("\"", "_")
+        val prefix = (
+            "--$boundary\r\n" +
+                "Content-Disposition: form-data; name=\"file\"; filename=\"$safeName\"\r\n" +
+                "Content-Type: application/octet-stream\r\n\r\n"
+            ).toByteArray(Charsets.UTF_8)
+        val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        val connection = url.openConnection() as? HttpURLConnection
+            ?: throw IllegalArgumentException("Неверный URL загрузки.")
+        try {
+            connection.requestMethod = "POST"
+            connection.doOutput = true
+            connection.useCaches = false
+            connection.connectTimeout = 15000
+            connection.readTimeout = 30000
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            connection.setRequestProperty("Accept", "*/*")
+            connection.setFixedLengthStreamingMode(
+                prefix.size.toLong() + size + suffix.size.toLong()
+            )
+            connection.outputStream.use { output ->
+                output.write(prefix)
+                appContext.contentResolver.openInputStream(uri)?.use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= size) { "Размер файла изменился во время загрузки." }
+                        output.write(buffer, 0, count)
+                    }
+                    require(total == size) { "Файл был прочитан не полностью." }
+                } ?: throw IllegalArgumentException("Не удалось открыть выбранный файл.")
+                output.write(suffix)
+                output.flush()
+            }
+            val statusCode = connection.responseCode
+            if (statusCode !in 200..299) {
+                throw IllegalStateException("Сервер MAX отклонил загрузку файла: HTTP $statusCode.")
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun sendText(text: String, replyToId: Long? = null) {
         val message = text.trim()
         val chatId = activeChatId
         if (message.isBlank() || chatId == null) return
@@ -557,7 +823,56 @@ class MaxSessionManager(context: Context) {
             messages = mergeMessages(_state.value.messages, listOf(optimistic)),
             error = null
         )
-        client.sendMessage(chatId, message, postId = cid)
+        client.sendMessage(chatId, message, postId = cid, replyToId = replyToId)
+    }
+
+    fun editMessage(message: PmexMessage, newText: String) {
+        val chatId = activeChatId ?: return
+        val text = newText.trim()
+        if (message.id <= 0L || text.isBlank() || !message.outgoing) return
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        client.editMessage(chatId, message.id, text)
+        _state.value = _state.value.copy(
+            messages = _state.value.messages.map {
+                if (it.id == message.id) it.copy(text = text) else it
+            },
+            error = null
+        )
+    }
+
+    fun deleteMessage(message: PmexMessage) {
+        val chatId = activeChatId ?: return
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        // Delete only for the current user. The server's forMe=false path
+        // has a documented cascade-delete hazard when CHAT_ACTIVITY was used.
+        if (message.id > 0L) {
+            client.deleteMessages(chatId, listOf(message.id), forAll = false)
+        }
+        _state.value = _state.value.copy(
+            messages = _state.value.messages.filterNot {
+                (message.id > 0L && it.id == message.id) ||
+                    (message.id <= 0L && it.cid == message.cid)
+            },
+            error = null
+        )
+    }
+
+    fun reactToMessage(message: PmexMessage, emoji: String) {
+        val chatId = activeChatId ?: return
+        if (message.id <= 0L || !client.isAuthed()) return
+        client.addReaction(chatId, message.id, emoji)
+    }
+
+    fun forwardMessage(message: PmexMessage, targetChatId: Long) {
+        val sourceChatId = activeChatId ?: return
+        if (message.id <= 0L || targetChatId == sourceChatId || !client.isAuthed()) return
+        client.forwardMessage(targetChatId, sourceChatId, message.id)
     }
 
     fun logout() {
@@ -578,6 +893,71 @@ class MaxSessionManager(context: Context) {
                 _state.value = PmexUiState(
                     status = "Ошибка очистки сессии",
                     error = "Не удалось безопасно удалить сохранённую сессию."
+                )
+            }
+        }
+    }
+
+    fun refreshCalls() {
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        val chats = _state.value.chats.take(20)
+        if (chats.isEmpty()) {
+            _state.value = _state.value.copy(calls = emptyList(), callsLoading = false)
+            return
+        }
+        _state.value = _state.value.copy(calls = emptyList(), callsLoading = true, error = null)
+        scope.launch {
+            val records = chats.map { chat ->
+                async {
+                    val frame = client.request(
+                        Opcodes.CALL_HISTORY,
+                        mapOf(
+                            "chatId" to MsgPack.BigInt(chat.id),
+                            "count" to 50
+                        ),
+                        timeoutMs = 7000
+                    )
+                    parseCallHistory(frame?.payload, chat)
+                }
+            }.awaitAll().flatten()
+            _state.value = _state.value.copy(
+                calls = records.distinctBy { it.id }.sortedByDescending { it.time },
+                callsLoading = false
+            )
+        }
+    }
+
+    private fun parseCallHistory(
+        payload: Map<String, Any?>?,
+        chat: PmexChat
+    ): List<PmexCallRecord> {
+        val history = payload?.get("history") as? List<*> ?: return emptyList()
+        return history.flatMap { entry ->
+            val item = entry as? Map<*, *> ?: return@flatMap emptyList()
+            val message = item["message"] as? Map<*, *> ?: return@flatMap emptyList()
+            val senderId = asLong(message["sender"] ?: message["userId"])
+            val messageId = asLong(message["id"])
+            val time = asLong(message["time"])
+            val attaches = message["attaches"] as? List<*> ?: emptyList<Any?>()
+            attaches.mapNotNull { rawAttach ->
+                val attach = rawAttach as? Map<*, *> ?: return@mapNotNull null
+                if (attach["_type"]?.toString() != "CALL") return@mapNotNull null
+                val id = messageId
+                if (id <= 0L) return@mapNotNull null
+                val contactIds = attach["contactIds"] as? List<*>
+                PmexCallRecord(
+                    id = id,
+                    chatId = asLong(item["chatId"]).takeIf { it != 0L } ?: chat.id,
+                    chatTitle = chat.title,
+                    time = time,
+                    callType = attach["callType"]?.toString() ?: "AUDIO",
+                    durationMs = asLong(attach["duration"]).coerceAtLeast(0L),
+                    hangupType = attach["hangupType"]?.toString() ?: "UNKNOWN",
+                    peerId = contactIds?.firstOrNull()?.let(::asLong) ?: senderId,
+                    outgoing = senderId == _state.value.viewerId
                 )
             }
         }

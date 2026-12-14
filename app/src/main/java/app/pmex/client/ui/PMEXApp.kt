@@ -1,5 +1,8 @@
 package app.pmex.client.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +23,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -50,8 +58,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.text.DateFormat
+import java.util.Date
 import app.pmex.client.session.MaxSessionManager
 import app.pmex.client.session.PmexChat
+import app.pmex.client.session.PmexContact
+import app.pmex.client.session.PmexCallRecord
 import app.pmex.client.session.PmexMessage
 import app.pmex.client.session.PmexScreen
 import app.pmex.client.session.PmexUiState
@@ -79,6 +91,8 @@ fun PMEXApp(
     var lastName by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
     var draft by rememberSaveable { mutableStateOf("") }
+    var replyTarget by remember { mutableStateOf<PmexMessage?>(null) }
+    var editingMessage by remember { mutableStateOf<PmexMessage?>(null) }
 
     Scaffold(
         topBar = {
@@ -176,11 +190,38 @@ fun PMEXApp(
                 modifier = Modifier.padding(padding),
                 state = state,
                 draft = draft,
+                replyTarget = replyTarget,
+                editingMessage = editingMessage,
                 onDraftChange = { draft = it },
-                onSend = {
-                    session.sendText(draft)
+                onSend = { replyToId ->
+                    val editing = editingMessage
+                    if (editing != null) session.editMessage(editing, draft)
+                    else session.sendText(draft, replyToId)
+                    draft = ""
+                    replyTarget = null
+                    editingMessage = null
+                },
+                onReply = {
+                    replyTarget = it
+                    editingMessage = null
                     draft = ""
                 },
+                onEdit = {
+                    editingMessage = it
+                    replyTarget = null
+                    draft = it.text
+                },
+                onCancelCompose = {
+                    replyTarget = null
+                    editingMessage = null
+                    draft = ""
+                },
+                onReact = session::reactToMessage,
+                onDelete = session::deleteMessage,
+                onForward = session::forwardMessage,
+                onSearch = session::searchMessages,
+                onClearSearch = session::clearMessageSearch,
+                onAttach = session::sendFile,
                 onRefresh = session::retryConnection
             )
             selectedTab == MainTab.SETTINGS -> SettingsScreen(
@@ -189,15 +230,16 @@ fun PMEXApp(
                 onOpenProtection = { showProtection = true },
                 onLogout = session::logout
             )
-            selectedTab == MainTab.CONTACTS -> EmptyTabScreen(
+            selectedTab == MainTab.CONTACTS -> ContactsScreen(
                 modifier = Modifier.padding(padding),
-                title = "Контакты",
-                description = "Раздел контактов пока не подключён к сетевому модулю PMEX."
+                contacts = state.contacts,
+                onRefresh = session::refreshContacts
             )
-            selectedTab == MainTab.CALLS -> EmptyTabScreen(
+            selectedTab == MainTab.CALLS -> CallsScreen(
                 modifier = Modifier.padding(padding),
-                title = "Звонки",
-                description = "История звонков пока не поддерживается в этой версии PMEX."
+                calls = state.calls,
+                loading = state.callsLoading,
+                onRefresh = session::refreshCalls
             )
             else -> ChatListScreen(
                 modifier = Modifier.padding(padding),
@@ -388,6 +430,15 @@ private fun ChatListScreen(
     onRefresh: () -> Unit,
     onReconnect: () -> Unit
 ) {
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    val visibleChats = if (searchExpanded && searchQuery.isNotBlank()) {
+        state.chats.filter {
+            it.title.contains(searchQuery, ignoreCase = true) ||
+                it.preview.contains(searchQuery, ignoreCase = true)
+        }
+    } else state.chats
+
     Column(modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -396,9 +447,32 @@ private fun ChatListScreen(
             Text("Ваши чаты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onRefresh) { Text("Обновить") }
+            TextButton(onClick = { searchExpanded = !searchExpanded }) {
+                Text(if (searchExpanded) "Скрыть поиск" else "Поиск")
+            }
+        }
+        if (searchExpanded) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Название чата") },
+                    singleLine = true
+                )
+                TextButton(
+                    onClick = {
+                        searchExpanded = false
+                        searchQuery = ""
+                    }
+                ) { Text("Сброс") }
+            }
         }
         ErrorText(state.error, Modifier.padding(horizontal = 16.dp))
-        if (state.chats.isEmpty()) {
+        if (visibleChats.isEmpty()) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -408,6 +482,8 @@ private fun ChatListScreen(
                     CircularProgressIndicator()
                     Spacer(Modifier.height(16.dp))
                     Text(if (state.authenticated) "Загружаем чаты…" else state.status)
+                } else if (searchExpanded && searchQuery.isNotBlank()) {
+                    Text("Совпадений не найдено", style = MaterialTheme.typography.titleLarge)
                 } else {
                     Text("Чатов пока нет", style = MaterialTheme.typography.titleLarge)
                     Text(
@@ -419,7 +495,7 @@ private fun ChatListScreen(
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(state.chats, key = { it.id }) { chat ->
+                items(visibleChats, key = { it.id }) { chat ->
                     ChatRow(chat = chat, onClick = { onOpenChat(chat) })
                 }
             }
@@ -528,6 +604,169 @@ private fun SettingsScreen(
 }
 
 @Composable
+private fun ContactsScreen(
+    modifier: Modifier,
+    contacts: List<PmexContact>,
+    onRefresh: () -> Unit
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val visible = if (query.isBlank()) contacts else contacts.filter {
+        it.name.contains(query, ignoreCase = true) ||
+            it.about.contains(query, ignoreCase = true) ||
+            it.id.toString().contains(query)
+    }
+
+    Column(modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Контакты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onRefresh) { Text("Обновить") }
+        }
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            placeholder = { Text("Поиск контактов") },
+            singleLine = true
+        )
+        if (visible.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    if (contacts.isEmpty()) "MAX пока не вернул контакты участников чатов."
+                    else "Контакты не найдены.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(visible, key = { it.id }) { contact ->
+                    ContactRow(contact)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactRow(contact: PmexContact) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(48.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                contact.name.trim().take(1).uppercase().ifBlank { "?" },
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                style = MaterialTheme.typography.titleLarge
+            )
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(contact.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                contact.about.ifBlank { "ID ${contact.id}" },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun CallsScreen(
+    modifier: Modifier,
+    calls: List<PmexCallRecord>,
+    loading: Boolean,
+    onRefresh: () -> Unit
+) {
+    Column(modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Звонки", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onRefresh, enabled = !loading) { Text("Обновить") }
+        }
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            calls.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "История звонков не найдена. Нажмите «Обновить».",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(calls, key = { it.id }) { call ->
+                    CallRow(call)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallRow(call: PmexCallRecord) {
+    val result = when {
+        call.durationMs == 0L -> when (call.hangupType.uppercase()) {
+            "MISSED", "CANCELED" -> "Пропущен"
+            "REJECTED" -> "Отклонён"
+            else -> "Не состоялся"
+        }
+        else -> "Завершён · ${formatCallDuration(call.durationMs)}"
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(44.dp).clip(CircleShape)
+                .background(MaterialTheme.colorScheme.secondaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(if (call.callType.equals("VIDEO", true)) "▣" else "☎")
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                call.chatTitle,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                "${if (call.outgoing) "Исходящий" else "Входящий"} · $result",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                    .format(Date(call.time)),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+private fun formatCallDuration(durationMs: Long): String {
+    val seconds = durationMs / 1000L
+    val minutes = seconds / 60L
+    return if (minutes > 0) "${minutes} мин ${seconds % 60} сек" else "${seconds} сек"
+}
+
+@Composable
 private fun EmptyTabScreen(
     modifier: Modifier,
     title: String,
@@ -592,16 +831,66 @@ private fun ConversationScreen(
     modifier: Modifier,
     state: PmexUiState,
     draft: String,
+    replyTarget: PmexMessage?,
+    editingMessage: PmexMessage?,
     onDraftChange: (String) -> Unit,
-    onSend: () -> Unit,
+    onSend: (Long?) -> Unit,
+    onReply: (PmexMessage) -> Unit,
+    onEdit: (PmexMessage) -> Unit,
+    onCancelCompose: () -> Unit,
+    onReact: (PmexMessage, String) -> Unit,
+    onDelete: (PmexMessage) -> Unit,
+    onForward: (PmexMessage, Long) -> Unit,
+    onSearch: (String) -> Unit,
+    onClearSearch: () -> Unit,
+    onAttach: (Uri) -> Unit,
     onRefresh: () -> Unit
 ) {
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri -> uri?.let(onAttach) }
+    )
     val listState = rememberLazyListState()
-    LaunchedEffect(state.activeChat?.id, state.messages.size) {
-        if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchSubmitted by rememberSaveable { mutableStateOf(false) }
+    val visibleMessages = if (searchExpanded && searchSubmitted) state.searchResults else state.messages
+    LaunchedEffect(state.activeChat?.id, visibleMessages.size, searchExpanded) {
+        if (visibleMessages.isNotEmpty()) listState.animateScrollToItem(visibleMessages.lastIndex)
     }
 
     Column(modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (searchExpanded) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it; searchSubmitted = false },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Поиск по сообщениям") },
+                    singleLine = true
+                )
+                TextButton(
+                    onClick = {
+                        searchSubmitted = searchQuery.isNotBlank()
+                        onSearch(searchQuery)
+                    },
+                    enabled = searchQuery.isNotBlank()
+                ) { Text("Найти") }
+                TextButton(
+                    onClick = {
+                        searchExpanded = false
+                        searchQuery = ""
+                        searchSubmitted = false
+                        onClearSearch()
+                    }
+                ) { Text("Закрыть") }
+            } else {
+                TextButton(onClick = { searchExpanded = true }) { Text("Поиск по сообщениям") }
+            }
+        }
         if (!state.authenticated) {
             Text(
                 "Соединение восстанавливается. Отправка отключена.",
@@ -610,15 +899,18 @@ private fun ConversationScreen(
             )
         }
         ErrorText(state.error, Modifier.padding(horizontal = 12.dp))
-        if (state.messages.isEmpty() && state.loading) {
+        if (visibleMessages.isEmpty() && state.loading) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
             }
-        } else if (state.messages.isEmpty()) {
+        } else if (visibleMessages.isEmpty()) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Сообщений пока нет")
-                    TextButton(onClick = onRefresh) { Text("Обновить") }
+                    Text(
+                        if (searchExpanded && searchSubmitted) "Совпадений не найдено"
+                        else "Сообщений пока нет"
+                    )
+                    if (!searchExpanded) TextButton(onClick = onRefresh) { Text("Обновить") }
                 }
             }
         } else {
@@ -627,46 +919,92 @@ private fun ConversationScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(state.messages, key = {
+                items(visibleMessages, key = {
                     if (it.id != 0L) "id:${it.id}" else "cid:${it.cid}"
                 }) { message ->
-                    MessageBubble(message)
+                    MessageBubble(
+                        message = message,
+                        chats = state.chats,
+                        activeChatId = state.activeChat?.id,
+                        onReply = onReply,
+                        onEdit = onEdit,
+                        onReact = { emoji -> onReact(message, emoji) },
+                        onDelete = { onDelete(message) },
+                        onForward = { targetChatId -> onForward(message, targetChatId) }
+                    )
                 }
             }
         }
 
+        if (replyTarget != null || editingMessage != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (editingMessage != null) "Редактирование сообщения" else "Ответ: ${replyTarget?.text.orEmpty()}",
+                    modifier = Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(onClick = onCancelCompose) { Text("Отмена") }
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            IconButton(
+                onClick = { filePicker.launch(arrayOf("*/*")) },
+                enabled = state.authenticated
+            ) {
+                Text("＋", style = MaterialTheme.typography.titleLarge)
+            }
             OutlinedTextField(
                 value = draft,
                 onValueChange = onDraftChange,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Сообщение") },
+                placeholder = { Text(if (editingMessage != null) "Изменить сообщение" else "Сообщение") },
                 maxLines = 4,
                 enabled = state.authenticated
             )
             Spacer(Modifier.width(8.dp))
             Button(
-                onClick = onSend,
+                onClick = { onSend(replyTarget?.id) },
                 enabled = state.authenticated && draft.isNotBlank()
             ) {
-                Text("➤")
+                Text(if (editingMessage != null) "✓" else "➤")
             }
         }
     }
 }
 
 @Composable
-private fun MessageBubble(message: PmexMessage) {
+private fun MessageBubble(
+    message: PmexMessage,
+    chats: List<PmexChat>,
+    activeChatId: Long?,
+    onReply: (PmexMessage) -> Unit,
+    onEdit: (PmexMessage) -> Unit,
+    onReact: (String) -> Unit,
+    onDelete: () -> Unit,
+    onForward: (Long) -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    var menuExpanded by remember(message.id, message.cid) { mutableStateOf(false) }
+    var forwardDialog by remember(message.id, message.cid) { mutableStateOf(false) }
+    val bubbleColor = if (message.outgoing) MaterialTheme.colorScheme.primaryContainer
+        else MaterialTheme.colorScheme.surfaceVariant
+
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start
+        horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
+                .fillMaxWidth(0.78f)
                 .clip(
                     RoundedCornerShape(
                         topStart = 18.dp,
@@ -675,10 +1013,7 @@ private fun MessageBubble(message: PmexMessage) {
                         bottomEnd = if (message.outgoing) 5.dp else 18.dp
                     )
                 )
-                .background(
-                    if (message.outgoing) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant
-                )
+                .background(bubbleColor)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -695,6 +1030,85 @@ private fun MessageBubble(message: PmexMessage) {
                 )
             }
         }
+        Box {
+            IconButton(onClick = { menuExpanded = true }) { Text("⋮") }
+            DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                if (message.id > 0L) {
+                    DropdownMenuItem(
+                        text = { Text("Ответить") },
+                        onClick = { menuExpanded = false; onReply(message) }
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text("Копировать") },
+                    onClick = {
+                        clipboard.setText(AnnotatedString(message.text))
+                        menuExpanded = false
+                    }
+                )
+                if (message.outgoing && message.id > 0L) {
+                    DropdownMenuItem(
+                        text = { Text("Редактировать") },
+                        onClick = { menuExpanded = false; onEdit(message) }
+                    )
+                }
+                if (message.id > 0L) {
+                    DropdownMenuItem(
+                        text = { Text("Переслать") },
+                        onClick = { menuExpanded = false; forwardDialog = true }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("👍 Реакция") },
+                        onClick = { menuExpanded = false; onReact("👍") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("❤️ Реакция") },
+                        onClick = { menuExpanded = false; onReact("❤️") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("😂 Реакция") },
+                        onClick = { menuExpanded = false; onReact("😂") }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Удалить у меня") },
+                        onClick = { menuExpanded = false; onDelete() }
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("Удалить черновик") },
+                        onClick = { menuExpanded = false; onDelete() }
+                    )
+                }
+            }
+        }
+    }
+
+    if (forwardDialog) {
+        AlertDialog(
+            onDismissRequest = { forwardDialog = false },
+            title = { Text("Переслать в чат") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    chats.filter { it.id != activeChatId }.take(12).forEach { chat ->
+                        TextButton(
+                            onClick = {
+                                forwardDialog = false
+                                onForward(chat.id)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(chat.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (chats.none { it.id != activeChatId }) {
+                        Text("Нет других чатов для пересылки.")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardDialog = false }) { Text("Закрыть") }
+            }
+        )
     }
 }
 
