@@ -39,7 +39,30 @@ data class PmexChat(
     val title: String,
     val preview: String,
     val lastEventTime: Long,
-    val unreadCount: Int
+    val unreadCount: Int,
+    val type: String = "CHAT",
+    val peerId: Long = 0L
+) {
+    val isDialog: Boolean get() = type == "DIALOG"
+    val isGroup: Boolean get() = type == "CHAT"
+    val isChannel: Boolean get() = type == "CHANNEL"
+}
+
+data class PmexContact(
+    val id: Long,
+    val name: String,
+    val about: String = ""
+)
+
+data class PmexCall(
+    val id: String,
+    val chatId: Long,
+    val title: String,
+    val time: Long,
+    val durationMs: Long,
+    val video: Boolean,
+    val incoming: Boolean,
+    val missed: Boolean
 )
 
 data class PmexMessage(
@@ -65,6 +88,10 @@ data class PmexUiState(
     val packetTestMessage: String? = null,
     val packetTestLatencyMs: Long? = null,
     val chats: List<PmexChat> = emptyList(),
+    val contacts: List<PmexContact> = emptyList(),
+    val contactsLoading: Boolean = false,
+    val calls: List<PmexCall> = emptyList(),
+    val callsLoading: Boolean = false,
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
     val viewerId: Long = 0L
@@ -109,6 +136,9 @@ class MaxSessionManager(context: Context) {
     private var passwordTrackId: String? = null
     private var pendingPhone: String = ""
     private var activeChatId: Long? = null
+    private val requestedContactIds = mutableSetOf<Long>()
+    private val requestedCallHistoryChatIds = mutableSetOf<Long>()
+    private val callHistorySequences = mutableMapOf<Int, Long>()
     private var pendingPacketTestSeq: Int? = null
     private var packetTestStartedAt: Long = 0L
     private var privacyModeEnabled = false
@@ -336,6 +366,12 @@ class MaxSessionManager(context: Context) {
     private fun handleFrame(frame: WsFrame) {
         val payload = frame.payload ?: return
 
+        val callHistoryChatId = callHistorySequences.remove(frame.seq)
+        if (callHistoryChatId != null && frame.cmd == 3) {
+            _state.value = _state.value.copy(callsLoading = callHistorySequences.isNotEmpty())
+            return
+        }
+
         if (frame.seq == pendingPacketTestSeq && frame.opcode == Opcodes.LOAD_CHATS) {
             pendingPacketTestSeq = null
             val elapsed = (SystemClock.elapsedRealtime() - packetTestStartedAt).coerceAtLeast(0L)
@@ -404,6 +440,8 @@ class MaxSessionManager(context: Context) {
                 handleChatsPayload(payload)
             }
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
+            Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
+            Opcodes.GET_CALL_HISTORY -> handleCallHistoryPayload(payload, callHistoryChatId)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
         }
     }
@@ -587,6 +625,10 @@ class MaxSessionManager(context: Context) {
     private fun parseChat(map: Map<*, *>): PmexChat? {
         if (!map.containsKey("id") && !map.containsKey("cid")) return null
         val id = asLong(map["id"]).takeIf { map.containsKey("id") } ?: asLong(map["cid"])
+        val type = map["type"]?.toString()?.uppercase(Locale.ROOT) ?: "CHAT"
+        val participants = map["participants"] as? Map<*, *>
+        val peerId = participants?.keys?.mapNotNull { it.toString().toLongOrNull() }
+            ?.firstOrNull { it != _state.value.viewerId } ?: 0L
         val title = (map["title"]?.toString() ?: map["name"]?.toString())
             ?.takeIf { it.isNotBlank() && it != "null" }
             ?: when (map["type"]?.toString()) {
@@ -607,8 +649,119 @@ class MaxSessionManager(context: Context) {
             title = title,
             preview = preview,
             lastEventTime = asLong(map["lastEventTime"]),
-            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0)
+            unreadCount = asLong(map["newMessages"]).toInt().coerceAtLeast(0),
+            type = type,
+            peerId = peerId
         )
+    }
+
+    private fun handleContactsPayload(payload: Map<String, Any?>) {
+        val rawContacts = payload["contacts"] as? List<*>
+        if (rawContacts == null) {
+            _state.value = _state.value.copy(contactsLoading = false)
+            return
+        }
+        val contacts = rawContacts.mapNotNull { item ->
+            val contact = item as? Map<*, *> ?: return@mapNotNull null
+            val id = asLong(contact["id"])
+            if (id <= 0L) return@mapNotNull null
+            val names = contact["names"] as? List<*>
+            val nameEntries = names.orEmpty().mapNotNull { it as? Map<*, *> }
+            val fullName = nameEntries.firstOrNull { it["type"]?.toString() == "FULL_NAME" }
+                ?.get("name")?.toString()
+            val name = fullName?.takeIf { it.isNotBlank() }
+                ?: nameEntries.mapNotNull { it["name"]?.toString()?.takeIf(String::isNotBlank) }
+                    .joinToString(" ").ifBlank { "Контакт" }
+            PmexContact(id = id, name = name, about = contact["about"]?.toString().orEmpty())
+        }.distinctBy { it.id }.sortedBy { it.name.lowercase(Locale.ROOT) }
+        _state.value = _state.value.copy(contacts = contacts, contactsLoading = false)
+    }
+
+    private fun handleCallHistoryPayload(payload: Map<String, Any?>, requestedChatId: Long?) {
+        val history = payload["history"] as? List<*> ?: emptyList<Any>()
+        val parsed = history.mapNotNull { item ->
+            val entry = item as? Map<*, *> ?: return@mapNotNull null
+            val message = entry["message"] as? Map<*, *> ?: return@mapNotNull null
+            val attaches = message["attaches"] as? List<*> ?: return@mapNotNull null
+            val call = attaches.mapNotNull { it as? Map<*, *> }
+                .firstOrNull { it["_type"]?.toString() == "CALL" } ?: return@mapNotNull null
+            val chatId = asLong(entry["chatId"]).takeIf { it > 0L } ?: requestedChatId ?: return@mapNotNull null
+            val time = asLong(message["time"])
+            val duration = asLong(call["duration"]).coerceAtLeast(0L)
+            val senderId = asLong(message["sender"] ?: message["userId"])
+            val title = _state.value.chats.firstOrNull { it.id == chatId }?.title ?: "Звонок"
+            val messageId = message["id"]?.toString()?.takeIf { it.isNotBlank() }
+                ?: "$chatId:$time:${duration}"
+            PmexCall(
+                id = "$chatId:$messageId",
+                chatId = chatId,
+                title = title,
+                time = time,
+                durationMs = duration,
+                video = call["callType"]?.toString() == "VIDEO",
+                incoming = senderId > 0L && senderId != _state.value.viewerId,
+                missed = duration == 0L
+            )
+        }
+        _state.value = _state.value.copy(
+            calls = (_state.value.calls + parsed).distinctBy { it.id }
+                .sortedByDescending { it.time }.take(100),
+            callsLoading = callHistorySequences.isNotEmpty()
+        )
+    }
+
+    /** Fetch only contacts already present in PMEX dialogs; never reads Android's address book. */
+    fun loadContacts(force: Boolean = false) {
+        if (!client.isAuthed()) return
+        val ids = _state.value.chats.asSequence()
+            .filter { it.isDialog }
+            .map { it.peerId }
+            .filter { it > 0L }
+            .distinct()
+            .take(100)
+            .toList()
+        if (ids.isEmpty()) {
+            _state.value = _state.value.copy(contactsLoading = false)
+            return
+        }
+        if (force) requestedContactIds.removeAll(ids.toSet())
+        val pending = ids.filterNot { it in requestedContactIds }
+        if (pending.isEmpty()) return
+        requestedContactIds.addAll(pending)
+        _state.value = _state.value.copy(contactsLoading = true)
+        client.loadContacts(pending)
+    }
+
+    /** MAX exposes per-dialog call history, so keep requests bounded and lazy. */
+    fun loadCallHistory(force: Boolean = false) {
+        if (!client.isAuthed()) return
+        val recentDialogs = _state.value.chats.asSequence()
+            .filter { it.isDialog }
+            .sortedByDescending { it.lastEventTime }
+            .take(12)
+            .toList()
+        if (force) {
+            requestedCallHistoryChatIds.removeAll(recentDialogs.map { it.id }.toSet())
+            _state.value = _state.value.copy(calls = emptyList())
+        }
+        val pending = recentDialogs.filterNot { it.id in requestedCallHistoryChatIds }
+        if (pending.isEmpty()) {
+            if (callHistorySequences.isEmpty()) _state.value = _state.value.copy(callsLoading = false)
+            return
+        }
+        requestedCallHistoryChatIds.addAll(pending.map { it.id })
+        _state.value = _state.value.copy(callsLoading = true)
+        pending.forEach { chat ->
+            val seq = client.loadCallHistory(chat.id, count = 10)
+            callHistorySequences[seq] = chat.id
+        }
+        scope.launch {
+            delay(15_000L)
+            if (callHistorySequences.isNotEmpty()) {
+                callHistorySequences.clear()
+                _state.value = _state.value.copy(callsLoading = false)
+            }
+        }
     }
 
     fun openChat(chat: PmexChat) {
@@ -743,6 +896,9 @@ class MaxSessionManager(context: Context) {
         activeChatId = null
         authToken = null
         passwordTrackId = null
+        requestedContactIds.clear()
+        requestedCallHistoryChatIds.clear()
+        callHistorySequences.clear()
         scope.launch {
             try {
                 tokenStore.clear()

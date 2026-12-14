@@ -147,7 +147,8 @@ object Opcodes {
     const val OPEN_BOT = 160
 
     // Calls
-    const val GET_CALL_HISTORY = 76
+    // CALL_HISTORY returns call records for one chat (not a global call feed).
+    const val GET_CALL_HISTORY = 79
     const val GET_CONVERSATION = 85
     const val VIDEO_CHAT_START = 92
     const val VIDEO_CHAT_JOIN = 94

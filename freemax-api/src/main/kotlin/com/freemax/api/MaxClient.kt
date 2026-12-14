@@ -361,6 +361,21 @@ class MaxClient(
         return seq
     }
 
+    /** Read call history for one dialog. MAX has no documented global call-history query. */
+    fun loadCallHistory(chatId: Long, count: Int = 10, marker: Long? = null): Int {
+        val seq = nextSeq()
+        val payload = mutableMapOf<String, Any?>(
+            "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
+            "count" to count.coerceIn(1, 50)
+        )
+        if (marker != null && marker > 0L) {
+            payload["marker"] = com.freemax.api.protocol.MsgPack.BigInt(marker)
+            payload["direction"] = "backward"
+        }
+        webSocket.sendRequest(seq, Opcodes.GET_CALL_HISTORY, payload)
+        return seq
+    }
+
     /** Присутствие контактов (opcode 35): {presence: {userId: {seen, status}}}. */
     fun loadPresence(contactIds: List<Long>): Int {
         val seq = nextSeq()

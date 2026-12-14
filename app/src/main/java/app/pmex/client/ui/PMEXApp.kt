@@ -43,6 +43,8 @@ import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.ArrowBack
 
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Settings
 
 import androidx.compose.material.icons.Icons
 
@@ -85,6 +87,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -97,6 +100,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -126,11 +130,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.pmex.client.session.MaxSessionManager
 import app.pmex.client.session.PmexChat
+import app.pmex.client.session.PmexContact
+import app.pmex.client.session.PmexCall
 import app.pmex.client.session.PmexMessage
 import app.pmex.client.session.PmexScreen
 import app.pmex.client.session.PmexUiState
 
-private enum class MainTab { CONTACTS, CALLS, CHATS, PROFILE }
+private enum class MainTab { CONTACTS, CALLS, CHATS, SETTINGS }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -153,6 +159,8 @@ fun PMEXApp(
     var draft by rememberSaveable { mutableStateOf("") }
     var chatSearchOpen by rememberSaveable { mutableStateOf(false) }
     var chatQuery by rememberSaveable { mutableStateOf("") }
+    var chatFilter by rememberSaveable { mutableStateOf("Все") }
+    var contactQuery by rememberSaveable { mutableStateOf("") }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -169,7 +177,7 @@ fun PMEXApp(
                                 state.screen == PmexScreen.CONVERSATION -> state.activeChat?.title ?: "Чат"
                                 selectedTab == MainTab.CONTACTS -> "Контакты"
                                 selectedTab == MainTab.CALLS -> "Звонки"
-                                selectedTab == MainTab.PROFILE -> "Профиль"
+                                selectedTab == MainTab.SETTINGS -> "Настройки"
                                 else -> "Чаты"
                             },
                             fontSize = 21.sp, fontWeight = FontWeight.SemiBold,
@@ -191,6 +199,13 @@ fun PMEXApp(
                     },
                     actions = {
                         if (!showProtection && !showDataPrivacy &&
+                            state.screen != PmexScreen.CONVERSATION && selectedTab == MainTab.CALLS
+                        ) {
+                            IconButton(onClick = { session.loadCallHistory(force = true) }) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = "Обновить")
+                            }
+                        }
+                        if (!showProtection && !showDataPrivacy &&
                             state.screen != PmexScreen.CONVERSATION && selectedTab == MainTab.CHATS
                         ) {
                             IconButton(onClick = {
@@ -199,6 +214,12 @@ fun PMEXApp(
                             }) {
                                 Icon(if (chatSearchOpen) Icons.Outlined.Close else Icons.Outlined.Search,
                                     contentDescription = "Поиск")
+                            }
+                            IconButton(onClick = {
+                                selectedTab = MainTab.CONTACTS
+                                session.loadContacts()
+                            }) {
+                                Icon(Icons.Outlined.Add, contentDescription = "Новый чат")
                             }
                             IconButton(onClick = session::refreshChats) {
                                 Icon(Icons.Outlined.Refresh, contentDescription = "Обновить")
@@ -224,13 +245,13 @@ fun PMEXApp(
                             MainTab.CONTACTS -> Icons.Outlined.Contacts
                             MainTab.CALLS -> Icons.Outlined.Call
                             MainTab.CHATS -> Icons.Outlined.ChatBubbleOutline
-                            MainTab.PROFILE -> Icons.Outlined.AccountCircle
+                            MainTab.SETTINGS -> Icons.Outlined.Settings
                         }
                         val label = when (tab) {
                             MainTab.CONTACTS -> "Контакты"
                             MainTab.CALLS -> "Звонки"
                             MainTab.CHATS -> "Чаты"
-                            MainTab.PROFILE -> "Профиль"
+                            MainTab.SETTINGS -> "Настройки"
                         }
                         NavigationBarItem(
                             selected = selectedTab == tab,
@@ -238,6 +259,11 @@ fun PMEXApp(
                                 selectedTab = tab
                                 chatSearchOpen = false
                                 chatQuery = ""
+                                when (tab) {
+                                    MainTab.CONTACTS -> session.loadContacts()
+                                    MainTab.CALLS -> session.loadCallHistory()
+                                    else -> Unit
+                                }
                             },
                             icon = { Icon(icon, contentDescription = label) },
                             label = { Text(label) },
@@ -299,24 +325,26 @@ fun PMEXApp(
                 onSend = { session.sendText(draft); draft = "" },
                 onRefresh = session::retryConnection
             )
-            selectedTab == MainTab.PROFILE -> ProfileScreen(
+            selectedTab == MainTab.SETTINGS -> ProfileScreen(
                 modifier = Modifier.padding(padding), viewerId = state.viewerId,
                 onOpenProtection = { showProtection = true },
                 onOpenDataPrivacy = { showDataPrivacy = true },
                 onLogout = session::logout
             )
-            selectedTab == MainTab.CONTACTS -> EmptyTabScreen(
-                modifier = Modifier.padding(padding), icon = Icons.Outlined.Contacts,
-                title = "Контакты", description = "Список контактов пока не подключён в этой версии PMEX."
+            selectedTab == MainTab.CONTACTS -> ContactsScreen(
+                modifier = Modifier.padding(padding), state = state,
+                query = contactQuery, onQueryChange = { contactQuery = it },
+                onOpenChat = session::openChat, onRefresh = { session.loadContacts(force = true) }
             )
-            selectedTab == MainTab.CALLS -> EmptyTabScreen(
-                modifier = Modifier.padding(padding), icon = Icons.Outlined.Call,
-                title = "Звонки", description = "История звонков пока не поддерживается в этой версии PMEX."
+            selectedTab == MainTab.CALLS -> CallsScreen(
+                modifier = Modifier.padding(padding), state = state,
+                onRefresh = { session.loadCallHistory(force = true) },
+                onOpenCall = { call -> state.chats.firstOrNull { it.id == call.chatId }?.let(session::openChat) }
             )
             else -> ChatListScreen(
                 modifier = Modifier.padding(padding), state = state,
-                searchOpen = chatSearchOpen, query = chatQuery,
-                onQueryChange = { chatQuery = it },
+                searchOpen = chatSearchOpen, query = chatQuery, filter = chatFilter,
+                onQueryChange = { chatQuery = it }, onFilterChange = { chatFilter = it },
                 onOpenChat = session::openChat, onReconnect = session::retryConnection
             )
         }
@@ -590,12 +618,22 @@ private fun PasswordScreen(
 
 @Composable
 private fun ChatListScreen(
-    modifier: Modifier, state: PmexUiState, searchOpen: Boolean, query: String,
-    onQueryChange: (String) -> Unit, onOpenChat: (PmexChat) -> Unit, onReconnect: () -> Unit
+    modifier: Modifier, state: PmexUiState, searchOpen: Boolean, query: String, filter: String,
+    onQueryChange: (String) -> Unit, onFilterChange: (String) -> Unit,
+    onOpenChat: (PmexChat) -> Unit, onReconnect: () -> Unit
 ) {
-    val filteredChats = remember(state.chats, query) {
-        if (query.isBlank()) state.chats else state.chats.filter {
-            it.title.contains(query, ignoreCase = true) || it.preview.contains(query, ignoreCase = true)
+    val filteredChats = remember(state.chats, query, filter) {
+        state.chats.filter { chat ->
+            val matchesQuery = query.isBlank() || chat.title.contains(query, ignoreCase = true) ||
+                chat.preview.contains(query, ignoreCase = true)
+            val matchesFilter = when (filter) {
+                "Новые" -> chat.unreadCount > 0
+                "Личные" -> chat.isDialog
+                "Группы" -> chat.isGroup
+                "Каналы" -> chat.isChannel
+                else -> true
+            }
+            matchesQuery && matchesFilter
         }
     }
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -607,6 +645,19 @@ private fun ChatListScreen(
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 singleLine = true, shape = RoundedCornerShape(26.dp)
             )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("Все", "Новые", "Личные", "Группы", "Каналы").forEach { item ->
+                FilterChip(
+                    selected = filter == item,
+                    onClick = { onFilterChange(item) },
+                    label = { Text(item) }
+                )
+            }
         }
         ErrorText(state.error, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         when {
@@ -653,6 +704,161 @@ private fun ChatListScreen(
 }
 
 @Composable
+private fun ContactsScreen(
+    modifier: Modifier, state: PmexUiState, query: String,
+    onQueryChange: (String) -> Unit, onOpenChat: (PmexChat) -> Unit, onRefresh: () -> Unit
+) {
+    val contactsById = remember(state.contacts) { state.contacts.associateBy { it.id } }
+    val dialogs = remember(state.chats, state.contacts, query) {
+        state.chats.filter { it.isDialog }.filter { chat ->
+            val contact = contactsById[chat.peerId]
+            val name = contact?.name ?: chat.title
+            query.isBlank() || name.contains(query, ignoreCase = true) ||
+                contact?.about?.contains(query, ignoreCase = true) == true
+        }
+    }
+    Column(modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = query, onValueChange = onQueryChange,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            placeholder = { Text("Поиск контактов") },
+            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            singleLine = true, shape = RoundedCornerShape(26.dp)
+        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Контакты из ваших диалогов", modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "Обновить контакты")
+            }
+        }
+        when {
+            state.contactsLoading && dialogs.isEmpty() -> Box(
+                Modifier.fillMaxSize(), contentAlignment = Alignment.Center
+            ) { CircularProgressIndicator() }
+            dialogs.isEmpty() -> EmptyTabScreen(
+                modifier = Modifier.weight(1f), icon = Icons.Outlined.Contacts,
+                title = if (query.isBlank()) "Контактов пока нет" else "Ничего не найдено",
+                description = "PMEX показывает только собеседников из ваших чатов и не читает телефонную книгу Android."
+            )
+            else -> LazyColumn(Modifier.weight(1f)) {
+                items(dialogs, key = { it.id }) { chat ->
+                    val contact = contactsById[chat.peerId]
+                    ContactRow(
+                        name = contact?.name ?: chat.title,
+                        subtitle = contact?.about?.ifBlank { chat.preview } ?: chat.preview,
+                        onClick = { onOpenChat(chat) }
+                    )
+                    Spacer(Modifier.padding(start = 82.dp, end = 16.dp).fillMaxWidth()
+                        .height(1.dp).background(MaterialTheme.colorScheme.surfaceVariant))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactRow(name: String, subtitle: String, onClick: () -> Unit) {
+    val color = chatAvatarPalette[Math.floorMod(name.hashCode(), chatAvatarPalette.size)]
+    val initials = name.trim().split(Regex("\\s+")).mapNotNull { it.firstOrNull()?.toString() }
+        .take(2).joinToString("").uppercase(Locale.getDefault()).ifBlank { "?" }
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(52.dp).clip(CircleShape).background(color), contentAlignment = Alignment.Center) {
+            Text(initials, color = Color.White, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            Text(subtitle.ifBlank { "Профиль MAX" }, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun CallsScreen(
+    modifier: Modifier, state: PmexUiState, onRefresh: () -> Unit, onOpenCall: (PmexCall) -> Unit
+) {
+    Column(modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("Недавние звонки", modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Outlined.Refresh, contentDescription = "Обновить историю звонков")
+            }
+        }
+        when {
+            state.callsLoading && state.calls.isEmpty() -> Box(
+                Modifier.fillMaxSize(), contentAlignment = Alignment.Center
+            ) { CircularProgressIndicator() }
+            state.calls.isEmpty() -> EmptyTabScreen(
+                modifier = Modifier.weight(1f), icon = Icons.Outlined.Call,
+                title = "История звонков пуста",
+                description = "История загружается из недавних личных диалогов. PMEX пока не создаёт и не принимает звонки."
+            )
+            else -> LazyColumn(Modifier.weight(1f)) {
+                items(state.calls, key = { it.id }) { call ->
+                    CallRow(call, onClick = { onOpenCall(call) })
+                    Spacer(Modifier.padding(start = 82.dp, end = 16.dp).fillMaxWidth()
+                        .height(1.dp).background(MaterialTheme.colorScheme.surfaceVariant))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallRow(call: PmexCall, onClick: () -> Unit) {
+    val color = if (call.missed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Call, contentDescription = null, tint = color)
+        }
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(call.title, style = MaterialTheme.typography.titleMedium, maxLines = 1,
+                overflow = TextOverflow.Ellipsis)
+            Text(
+                when {
+                    call.missed -> "Пропущенный или отменённый ${if (call.video) "видеозвонок" else "звонок"}"
+                    call.incoming -> "Входящий ${if (call.video) "видеозвонок" else "звонок"} · ${formatCallDuration(call.durationMs)}"
+                    else -> "Исходящий ${if (call.video) "видеозвонок" else "звонок"} · ${formatCallDuration(call.durationMs)}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (call.missed) color else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(formatChatTimestamp(call.time), style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+private fun formatCallDuration(durationMs: Long): String {
+    val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
+    val minutes = totalSeconds / 60L
+    val seconds = totalSeconds % 60L
+    return if (minutes > 0L) "%d:%02d".format(Locale.ROOT, minutes, seconds)
+    else "%d с".format(Locale.ROOT, seconds)
+}
+
+@Composable
 private fun ProfileScreen(
     modifier: Modifier, viewerId: Long,
     onOpenProtection: () -> Unit, onOpenDataPrivacy: () -> Unit, onLogout: () -> Unit
@@ -675,7 +881,7 @@ private fun ProfileScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Text("АККАУНТ", modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+        Text("БЕЗОПАСНОСТЬ И ПРИВАТНОСТЬ", modifier = Modifier.padding(start = 4.dp, top = 4.dp),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.SemiBold)
         Card(modifier = Modifier.fillMaxWidth(),
