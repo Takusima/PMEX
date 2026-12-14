@@ -236,6 +236,7 @@ class MaxSessionManager(context: Context) {
     private var passwordTrackId: String? = null
     private var pendingPhone: String = ""
     private var activeChatId: Long? = null
+    private var lastTypingSentAt: Long = 0L
     private var voiceRecorder: MediaRecorder? = null
     private var voiceRecordingFile: File? = null
     private var voiceRecordingStartedAt: Long = 0L
@@ -813,11 +814,35 @@ class MaxSessionManager(context: Context) {
         val parsed = rawMessages.mapNotNull {
             parseMessage(it as? Map<*, *> ?: return@mapNotNull null, chatId)
         }.sortedBy { it.time }
+        val merged = mergeMessages(emptyList(), parsed)
         _state.value = _state.value.copy(
-            messages = mergeMessages(emptyList(), parsed),
+            messages = merged,
             loading = false,
-            error = null
+            error = null,
+            chats = _state.value.chats.map {
+                if (it.id == chatId) it.copy(unreadCount = 0) else it
+            }
         )
+        val lastIncoming = merged.lastOrNull { !it.outgoing && it.id > 0L }
+        if (lastIncoming != null && client.isAuthed()) {
+            scope.launch {
+                val response = client.request(
+                    Opcodes.MARK_READ,
+                    mapOf(
+                        "type" to "READ_MESSAGE",
+                        "chatId" to MsgPack.BigInt(chatId),
+                        "messageId" to lastIncoming.id.toString(),
+                        "mark" to MsgPack.BigInt(lastIncoming.time)
+                    ),
+                    timeoutMs = 8000
+                )
+                if (response?.cmd == 1) {
+                    _state.value = _state.value.copy(
+                        readMarks = _state.value.readMarks + (chatId to lastIncoming.time)
+                    )
+                }
+            }
+        }
     }
 
     private fun handleSearchMessagesPayload(payload: Map<String, Any?>) {
@@ -845,6 +870,25 @@ class MaxSessionManager(context: Context) {
             _state.value = _state.value.copy(
                 messages = mergeMessages(_state.value.messages, listOf(parsed))
             )
+            if (!parsed.outgoing && parsed.id > 0L && client.isAuthed()) {
+                scope.launch {
+                    val response = client.request(
+                        Opcodes.MARK_READ,
+                        mapOf(
+                            "type" to "READ_MESSAGE",
+                            "chatId" to MsgPack.BigInt(parsed.chatId),
+                            "messageId" to parsed.id.toString(),
+                            "mark" to MsgPack.BigInt(parsed.time)
+                        ),
+                        timeoutMs = 8000
+                    )
+                    if (response?.cmd == 1) {
+                        _state.value = _state.value.copy(
+                            readMarks = _state.value.readMarks + (parsed.chatId to parsed.time)
+                        )
+                    }
+                }
+            }
         } else if (chatId != 0L || _state.value.chats.any { it.id == 0L }) {
             val chats = _state.value.chats.map { chat ->
                 if (chat.id == chatId) {
@@ -1491,6 +1535,15 @@ class MaxSessionManager(context: Context) {
         } finally {
             connection.disconnect()
         }
+    }
+
+    fun sendTyping() {
+        val chatId = activeChatId ?: return
+        if (!client.isAuthed()) return
+        val now = System.currentTimeMillis()
+        if (now - lastTypingSentAt < 2500L) return
+        lastTypingSentAt = now
+        client.sendTyping(chatId)
     }
 
     fun sendText(text: String, replyToId: Long? = null) {
