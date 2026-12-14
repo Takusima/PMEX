@@ -678,15 +678,16 @@ class MaxSessionManager(context: Context) {
                 require(fileId.isNotBlank() && token.isNotBlank()) {
                     "MAX не вернул идентификатор или токен файла."
                 }
-                attachAck = scope.async {
+                val pendingAttach = scope.async {
                     withTimeout(30000) {
                         client.frames.first {
                             it.opcode == Opcodes.NOTIF_ATTACH && it.cmd == 0
                         }
                     }
                 }
+                attachAck = pendingAttach
                 uploadFile(uri, uploadUrl, name, size)
-                attachAck.await()
+                pendingAttach.await()
                 client.sendMessage(
                     chatId = chatId,
                     text = "",
