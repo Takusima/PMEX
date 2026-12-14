@@ -214,6 +214,8 @@ fun PMEXApp(
                     state.activeChat?.let(session::loadChatMembers)
                 },
                 onLoadMedia = session::loadChatMedia,
+                onRefreshStickers = session::refreshStickers,
+                onSendSticker = session::sendSticker,
                 onLogout = session::logout
             )
             state.screen == PmexScreen.CONVERSATION -> ConversationScreen(
@@ -255,6 +257,7 @@ fun PMEXApp(
                 onStartRecording = session::startVoiceRecording,
                 onStopRecording = session::stopVoiceRecordingAndSend,
                 onCancelRecording = session::cancelVoiceRecording,
+                onOpenStickerPicker = { featurePage = MaxFeaturePage.STICKERS },
                 onRefresh = session::retryConnection
             )
             selectedTab == MainTab.SETTINGS -> MaxFeatureScreen(
@@ -899,6 +902,7 @@ private fun ConversationScreen(
     onStartRecording: () -> Unit,
     onStopRecording: () -> Unit,
     onCancelRecording: () -> Unit,
+    onOpenStickerPicker: () -> Unit,
     onRefresh: () -> Unit
 ) {
     val microphonePermission = rememberLauncherForActivityResult(
@@ -1029,6 +1033,12 @@ private fun ConversationScreen(
                 TextButton(onClick = onCancelRecording) { Text("Отмена") }
                 Button(onClick = onStopRecording) { Text("Отправить") }
             } else {
+                IconButton(
+                    onClick = { featureStickerPicker(onOpenStickerPicker) },
+                    enabled = state.authenticated && !state.loading
+                ) {
+                    Text("☺", style = MaterialTheme.typography.titleLarge)
+                }
                 IconButton(
                     onClick = { microphonePermission.launch(Manifest.permission.RECORD_AUDIO) },
                     enabled = state.authenticated && !state.loading
