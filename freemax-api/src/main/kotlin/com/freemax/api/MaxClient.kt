@@ -512,13 +512,26 @@ class MaxClient(
         }
     }
 
-    fun markRead(chatId: Long, messageId: Long): Int {
+    fun markRead(chatId: Long, messageId: Long, mark: Long = System.currentTimeMillis()): Int {
         val seq = nextSeq()
         val payload = mapOf(
+            "type" to "READ_MESSAGE",
             "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
-            "messageId" to com.freemax.api.protocol.MsgPack.BigInt(messageId)
+            "messageId" to messageId.toString(),
+            "mark" to com.freemax.api.protocol.MsgPack.BigInt(mark)
         )
         webSocket.sendRequest(seq, Opcodes.MARK_READ, payload)
+        return seq
+    }
+
+    fun chatOperation(chatId: Long, operation: String, userIds: List<Long>): Int {
+        val seq = nextSeq()
+        val payload = mapOf(
+            "operation" to operation,
+            "chatId" to com.freemax.api.protocol.MsgPack.BigInt(chatId),
+            "userIds" to userIds.map { com.freemax.api.protocol.MsgPack.BigInt(it) }
+        )
+        webSocket.sendRequest(seq, Opcodes.CHAT_OPERATION, payload)
         return seq
     }
 
