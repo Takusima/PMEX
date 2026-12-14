@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.text.DateFormat
 import java.util.Date
+import com.freemax.api.protocol.NetworkAuditEntry
 import app.pmex.client.session.MaxSessionManager
 import app.pmex.client.session.PmexChat
 import app.pmex.client.session.PmexContact
@@ -83,7 +85,9 @@ fun PMEXApp(
     onBlockScreenshotsChange: (Boolean) -> Unit
 ) {
     val state by session.state.collectAsStateWithLifecycle()
+    val networkAudit by session.networkAudit.collectAsStateWithLifecycle()
     var showProtection by rememberSaveable { mutableStateOf(false) }
+    var showNetworkAudit by rememberSaveable { mutableStateOf(false) }
     var selectedTab by rememberSaveable { mutableStateOf(MainTab.CHATS) }
     var phone by rememberSaveable { mutableStateOf("") }
     var code by rememberSaveable { mutableStateOf("") }
@@ -96,11 +100,12 @@ fun PMEXApp(
 
     Scaffold(
         topBar = {
-            if (state.authenticated || state.screen == PmexScreen.CONVERSATION || showProtection) {
+            if (state.authenticated || state.screen == PmexScreen.CONVERSATION || showProtection || showNetworkAudit) {
                 TopAppBar(
                     title = {
                         Text(
                             text = when {
+                                showNetworkAudit -> "Сетевой аудит"
                                 showProtection -> "Защита"
                                 state.screen == PmexScreen.CONVERSATION -> state.activeChat?.title ?: "Чат"
                                 selectedTab == MainTab.CONTACTS -> "Контакты"
@@ -113,9 +118,13 @@ fun PMEXApp(
                         )
                     },
                     navigationIcon = {
-                        if (showProtection || state.screen == PmexScreen.CONVERSATION) {
+                        if (showProtection || showNetworkAudit || state.screen == PmexScreen.CONVERSATION) {
                             IconButton(onClick = {
-                                if (showProtection) showProtection = false else session.backToChats()
+                                when {
+                                    showNetworkAudit -> showNetworkAudit = false
+                                    showProtection -> showProtection = false
+                                    else -> session.backToChats()
+                                }
                             }) {
                                 Text("‹", style = MaterialTheme.typography.headlineMedium)
                             }
@@ -125,7 +134,7 @@ fun PMEXApp(
             }
         },
         bottomBar = {
-            if (state.authenticated && state.screen != PmexScreen.CONVERSATION && !showProtection) {
+            if (state.authenticated && state.screen != PmexScreen.CONVERSATION && !showProtection && !showNetworkAudit) {
                 NavigationBar {
                     MainTab.values().forEach { tab ->
                         NavigationBarItem(
@@ -141,6 +150,11 @@ fun PMEXApp(
         }
     ) { padding ->
         when {
+            showNetworkAudit -> NetworkAuditScreen(
+                modifier = Modifier.padding(padding),
+                events = networkAudit,
+                onClear = session::clearNetworkAudit
+            )
             showProtection -> PrivacyScreen(
                 modifier = Modifier.padding(padding),
                 blockScreenshots = blockScreenshots,
@@ -228,6 +242,8 @@ fun PMEXApp(
                 modifier = Modifier.padding(padding),
                 viewerId = state.viewerId,
                 onOpenProtection = { showProtection = true },
+                onOpenNetworkAudit = { showNetworkAudit = true },
+                networkAuditCount = networkAudit.size,
                 onLogout = session::logout
             )
             selectedTab == MainTab.CONTACTS -> ContactsScreen(
@@ -508,6 +524,8 @@ private fun SettingsScreen(
     modifier: Modifier,
     viewerId: Long,
     onOpenProtection: () -> Unit,
+    onOpenNetworkAudit: () -> Unit,
+    networkAuditCount: Int,
     onLogout: () -> Unit
 ) {
     Column(
@@ -583,6 +601,44 @@ private fun SettingsScreen(
                 }
                 Text("›", style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onOpenNetworkAudit),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(42.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("↗", color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.titleLarge)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Сетевой аудит", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Куда PMEX подключается и какие поля отправляет",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("$networkAuditCount", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold)
+                    Text("событий", style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.width(4.dp))
+                Text("›", style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -1162,6 +1218,206 @@ private fun PrivacyScreen(
             }
         }
     }
+}
+
+@Composable
+private fun NetworkAuditScreen(
+    modifier: Modifier,
+    events: List<NetworkAuditEntry>,
+    onClear: () -> Unit
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer
+                )
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        "Локальный журнал запросов",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "Показывает сетевые операции, которые PMEX передал своему сетевому слою: домен, протокол, команду, поля и объём.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "Значения токенов, паролей, сообщений и файлов не сохраняются. Для WSS/TLS содержимое зашифровано и здесь не расшифровывается. «В очереди» означает принятие OkHttp, а не подтверждение сервера.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "Журнал хранится только в памяти, максимум 200 событий. Это не перехватчик трафика других приложений или всей системы.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "События: ${events.size}",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall
+                )
+                TextButton(onClick = onClear, enabled = events.isNotEmpty()) {
+                    Text("Очистить")
+                }
+            }
+        }
+        if (events.isEmpty()) {
+            item {
+                Card {
+                    Text(
+                        "Пока запросов нет. Подключись к MAX или выполни действие в чате — новые исходящие операции появятся здесь.",
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        items(events.asReversed(), key = { it.id }) { event ->
+            NetworkAuditEventCard(event)
+        }
+    }
+}
+
+@Composable
+private fun NetworkAuditEventCard(event: NetworkAuditEntry) {
+    val failed = event.outcome.startsWith("Ошибка", ignoreCase = true) ||
+        event.outcome.contains("отклонила", ignoreCase = true) ||
+        event.outcome.startsWith("Не отправлено", ignoreCase = true)
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    event.host,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(event.timestampMs)),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                "${event.transport} · ${event.method} · ${event.path}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                auditOperationLabel(event),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                "${if (event.transport == "WSS") "Кадр" else "Тело POST"}: ${formatAuditBytes(event.byteCount)} · ${event.outcome}${event.responseCode?.let { " · HTTP $it" } ?: ""}",
+                style = MaterialTheme.typography.bodySmall,
+                color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+            )
+            if (event.fieldNames.isNotEmpty()) {
+                Text(
+                    "Что передано",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    event.fieldNames.take(12).joinToString(" · ") { auditFieldLabel(it) } +
+                        if (event.fieldNames.size > 12) " · ещё ${event.fieldNames.size - 12}" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    "Значения полей скрыты и не записываются.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+private fun auditOperationLabel(event: NetworkAuditEntry): String {
+    if (event.operation == "WSS handshake") return "Установка защищённого WebSocket-соединения"
+    if (event.operation == "ACK") return "Служебное подтверждение сервера · opcode ${event.opcode}"
+    if (event.operation == "Загрузка файла") return "Загрузка файла на сервер MAX · HTTP POST"
+    return when (event.opcode) {
+        6 -> "Авторизация / LOGIN"
+        17 -> "Запрос кода входа"
+        18 -> "Проверка кода"
+        19 -> "Синхронизация авторизованной сессии"
+        23 -> "Регистрация профиля"
+        48 -> "Загрузка списка чатов"
+        49 -> "Загрузка истории сообщений"
+        58 -> "Открытие чата"
+        64 -> "Отправка сообщения"
+        66 -> "Удаление сообщений"
+        67 -> "Редактирование сообщения"
+        73 -> "Поиск по сообщениям"
+        74 -> "Отметка прочтения"
+        79 -> "История звонков"
+        87 -> "Запрос ссылки для загрузки файла"
+        else -> "Команда MAX · opcode ${event.opcode ?: "—"}"
+    }
+}
+
+private fun auditFieldLabel(path: String): String {
+    return when (path.substringAfterLast('.').removeSuffix("[]").lowercase()) {
+        "token" -> "токен (значение скрыто)"
+        "password" -> "пароль (значение скрыто)"
+        "code", "verifycode" -> "код подтверждения (значение скрыто)"
+        "phone" -> "номер телефона (значение скрыто)"
+        "text" -> "текст сообщения (значение скрыто)"
+        "query" -> "поисковый запрос (значение скрыто)"
+        "chatid" -> "ID чата"
+        "messageid", "messageids" -> "ID сообщения"
+        "viewerid" -> "ID аккаунта"
+        "deviceid" -> "ID установки"
+        "useragent" -> "профиль клиента"
+        "devicename" -> "название устройства"
+        "osversion" -> "версия ОС (обобщённая)"
+        "timezone" -> "часовой пояс"
+        "locale", "devicelocale" -> "язык"
+        "filename" -> "имя файла"
+        "file" -> "содержимое файла"
+        "contenttype" -> "тип содержимого"
+        "size" -> "размер файла/вложения"
+        "firstname" -> "имя"
+        "lastname" -> "фамилия"
+        "message" -> "объект сообщения"
+        "attaches" -> "вложения"
+        "elements" -> "элементы сообщения"
+        else -> path
+    }
+}
+
+private fun formatAuditBytes(bytes: Long): String = when {
+    bytes < 1024L -> "$bytes Б"
+    bytes < 1024L * 1024L -> "${bytes / 1024L} КБ"
+    else -> "${bytes / (1024L * 1024L)} МБ"
 }
 
 @Composable

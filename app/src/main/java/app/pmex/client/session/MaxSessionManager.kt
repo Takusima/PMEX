@@ -7,6 +7,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import com.freemax.api.MaxClient
 import com.freemax.api.protocol.MsgPack
+import com.freemax.api.protocol.NetworkAuditEntry
 import com.freemax.api.protocol.Opcodes
 import com.freemax.api.protocol.WsFrame
 import com.freemax.api.transport.MaxWebSocket
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -101,6 +103,17 @@ class MaxSessionManager(context: Context) {
     private val deviceIdResult = runCatching { metadataStore.getOrCreateDeviceId() }
     private val deviceId = deviceIdResult.getOrElse { UUID.randomUUID().toString() }
 
+    private val _networkAudit = MutableStateFlow<List<NetworkAuditEntry>>(emptyList())
+    val networkAudit: StateFlow<List<NetworkAuditEntry>> = _networkAudit.asStateFlow()
+
+    private fun recordNetworkAudit(entry: NetworkAuditEntry) {
+        _networkAudit.update { entries -> (entries + entry).takeLast(MAX_NETWORK_AUDIT_ENTRIES) }
+    }
+
+    fun clearNetworkAudit() {
+        _networkAudit.value = emptyList()
+    }
+
     private val client = run {
         // Never allow frame payloads, raw frames or message content into Logcat.
         MaxWebSocket.debug = false
@@ -112,7 +125,8 @@ class MaxSessionManager(context: Context) {
             browserUserAgent = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36",
             screen = "unknown",
             timezone = "UTC",
-            locale = "ru"
+            locale = "ru",
+            onNetworkAudit = ::recordNetworkAudit
         )
     }
 
@@ -762,6 +776,7 @@ class MaxSessionManager(context: Context) {
         val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
         val connection = url.openConnection() as? HttpURLConnection
             ?: throw IllegalArgumentException("Неверный URL загрузки.")
+        var responseStatus: Int? = null
         try {
             connection.requestMethod = "POST"
             connection.doOutput = true
@@ -792,10 +807,31 @@ class MaxSessionManager(context: Context) {
                 output.flush()
             }
             val statusCode = connection.responseCode
+            responseStatus = statusCode
             if (statusCode !in 200..299) {
                 throw IllegalStateException("Сервер MAX отклонил загрузку файла: HTTP $statusCode.")
             }
         } finally {
+            recordNetworkAudit(
+                NetworkAuditEntry(
+                    id = System.nanoTime() or Long.MIN_VALUE,
+                    timestampMs = System.currentTimeMillis(),
+                    host = url.host,
+                    path = "/<путь скрыт>",
+                    method = "POST",
+                    transport = "HTTPS",
+                    operation = "Загрузка файла",
+                    opcode = null,
+                    fieldNames = listOf(
+                        "multipart.file",
+                        "multipart.filename",
+                        "multipart.contentType"
+                    ),
+                    byteCount = prefix.size.toLong() + size + suffix.size.toLong(),
+                    outcome = responseStatus?.let { code -> if (code in 200..299) "HTTP $code" else "Ошибка HTTP $code" } ?: "Ошибка/прервано",
+                    responseCode = responseStatus
+                )
+            )
             connection.disconnect()
         }
     }
@@ -1021,6 +1057,10 @@ class MaxSessionManager(context: Context) {
             result = result or -0x100000000L
         }
         return result
+    }
+
+    private companion object {
+        const val MAX_NETWORK_AUDIT_ENTRIES = 200
     }
 }
 

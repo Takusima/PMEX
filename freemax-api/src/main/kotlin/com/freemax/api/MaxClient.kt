@@ -2,6 +2,7 @@ package com.freemax.api
 
 import com.freemax.api.protocol.BinaryCodec
 import com.freemax.api.protocol.ConnectionState
+import com.freemax.api.protocol.NetworkAuditEntry
 import com.freemax.api.protocol.Opcodes
 import com.freemax.api.protocol.WsFrame
 import com.freemax.api.transport.MaxWebSocket
@@ -16,9 +17,14 @@ class MaxClient(
     private val browserUserAgent: String = "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36",
     private val screen: String = "unknown",
     private val timezone: String = "UTC",
-    private val locale: String = "ru"
+    private val locale: String = "ru",
+    private val onNetworkAudit: (NetworkAuditEntry) -> Unit = {}
 ) {
-    private val webSocket = MaxWebSocket(scope) { onConnected() }
+    private val webSocket = MaxWebSocket(
+        scope = scope,
+        onConnected = { onConnected() },
+        onAudit = onNetworkAudit
+    )
     private var seqCounter = 0
     private var loggedIn = false
     private var savedAuth: Map<String, Any?>? = null

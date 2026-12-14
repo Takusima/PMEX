@@ -1,6 +1,8 @@
 package com.freemax.api.transport
 
 import com.freemax.api.protocol.BinaryCodec
+import com.freemax.api.protocol.NetworkAuditEntry
+import com.freemax.api.protocol.NetworkAuditFields
 import com.freemax.api.protocol.ConnectionState
 import com.freemax.api.protocol.WsFrame
 import kotlinx.coroutines.*
@@ -11,10 +13,12 @@ import okhttp3.*
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 class MaxWebSocket(
     private val scope: CoroutineScope,
-    private val onConnected: (() -> Unit)? = null
+    private val onConnected: (() -> Unit)? = null,
+    private val onAudit: ((NetworkAuditEntry) -> Unit)? = null
 ) {
     companion object {
         private const val TAG = "MaxWS"
@@ -68,6 +72,38 @@ class MaxWebSocket(
 
     private fun isCurrentSocket(ws: WebSocket): Boolean = ws === webSocket
 
+    private val auditIds = AtomicLong(System.nanoTime())
+
+    private fun recordAudit(
+        method: String,
+        operation: String,
+        opcode: Int?,
+        fieldNames: List<String>,
+        byteCount: Long,
+        outcome: String,
+        responseCode: Int? = null
+    ) {
+        val entry = NetworkAuditEntry(
+            id = auditIds.incrementAndGet(),
+            timestampMs = System.currentTimeMillis(),
+            host = "api.oneme.ru",
+            path = "/websocket",
+            method = method,
+            transport = "WSS",
+            operation = operation,
+            opcode = opcode,
+            fieldNames = fieldNames,
+            byteCount = byteCount,
+            outcome = outcome,
+            responseCode = responseCode
+        )
+        // Diagnostics must never interrupt the actual network operation.
+        try {
+            onAudit?.invoke(entry)
+        } catch (_: Exception) {
+        }
+    }
+
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             if (!isCurrentSocket(webSocket)) {
@@ -76,6 +112,15 @@ class MaxWebSocket(
                 return
             }
             log("WebSocket opened")
+            recordAudit(
+                method = "GET",
+                operation = "WSS handshake",
+                opcode = null,
+                fieldNames = listOf("Origin"),
+                byteCount = 0,
+                outcome = "Соединение установлено",
+                responseCode = response.code
+            )
             _state.value = ConnectionState.Connected
             currentAttempt = 0
             onConnected?.invoke()
@@ -144,6 +189,15 @@ class MaxWebSocket(
             val current = isCurrentSocket(webSocket)
             logErr("WebSocket failure: ${t.message} current=$current", t)
             if (!current) return
+            recordAudit(
+                method = "GET",
+                operation = "WSS handshake",
+                opcode = null,
+                fieldNames = listOf("Origin"),
+                byteCount = 0,
+                outcome = "Ошибка соединения (${t.javaClass.simpleName})",
+                responseCode = response?.code
+            )
             this@MaxWebSocket.webSocket = null
             _state.value = ConnectionState.Error(t.message ?: "Unknown error", t)
             if (!closedByClient) scheduleReconnect()
@@ -197,26 +251,69 @@ class MaxWebSocket(
     }
 
     fun sendRequest(seq: Int, opcode: Int, payload: Map<String, Any?>? = null): Boolean {
-        val ws = webSocket ?: return false
+        val fields = NetworkAuditFields.collect(listOf("payload" to payload))
+        val ws = webSocket
+        if (ws == null) {
+            recordAudit("WS frame", "MAX command", opcode, fields, 0, "Не отправлено: нет соединения")
+            return false
+        }
         val frame = BinaryCodec.encodeRequest(seq, opcode, payload)
         log("→ send cmd=0 seq=$seq opcode=0x${opcode.toString(16)} payload=${payload?.keys}")
         val byteString = frame.toByteString(0, frame.size)
-        return ws.send(byteString)
+        val accepted = ws.send(byteString)
+        recordAudit(
+            "WS frame",
+            "MAX command",
+            opcode,
+            fields,
+            frame.size.toLong(),
+            if (accepted) "Добавлено в очередь OkHttp" else "Очередь OkHttp отклонила отправку"
+        )
+        return accepted
     }
 
     fun sendRequestWithAuth(seq: Int, opcode: Int, savedAuth: Map<String, Any?>, payload: Map<String, Any?>? = null): Boolean {
-        val ws = webSocket ?: return false
+        val fields = NetworkAuditFields.collect(
+            listOf("auth" to savedAuth, "payload" to payload)
+        )
+        val ws = webSocket
+        if (ws == null) {
+            recordAudit("WS frame", "MAX command", opcode, fields, 0, "Не отправлено: нет соединения")
+            return false
+        }
         val frame = BinaryCodec.encodeRequestWithAuth(seq, opcode, savedAuth, payload)
         log("→ send cmd=0 seq=$seq opcode=0x${opcode.toString(16)} savedAuth keys=${savedAuth.keys} payload=${payload?.keys}")
         val byteString = frame.toByteString(0, frame.size)
-        return ws.send(byteString)
+        val accepted = ws.send(byteString)
+        recordAudit(
+            "WS frame",
+            "MAX command",
+            opcode,
+            fields,
+            frame.size.toLong(),
+            if (accepted) "Добавлено в очередь OkHttp" else "Очередь OkHttp отклонила отправку"
+        )
+        return accepted
     }
 
     fun sendAck(seq: Int, opcode: Int): Boolean {
-        val ws = webSocket ?: return false
+        val ws = webSocket
+        if (ws == null) {
+            recordAudit("WS frame", "ACK", opcode, emptyList(), 0, "Не отправлено: нет соединения")
+            return false
+        }
         val frame = BinaryCodec.encodeAck(seq, opcode)
         log("→ ack seq=$seq opcode=0x${opcode.toString(16)}")
-        return ws.send(frame.toByteString(0, frame.size))
+        val accepted = ws.send(frame.toByteString(0, frame.size))
+        recordAudit(
+            "WS frame",
+            "ACK",
+            opcode,
+            emptyList(),
+            frame.size.toLong(),
+            if (accepted) "Добавлено в очередь OkHttp" else "Очередь OkHttp отклонила отправку"
+        )
+        return accepted
     }
 
     fun transitionTo(newState: ConnectionState) {
