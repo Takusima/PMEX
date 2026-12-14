@@ -55,6 +55,7 @@ data class PmexUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val chats: List<PmexChat> = emptyList(),
+    val chatSearchResults: List<PmexChat> = emptyList(),
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
     val searchResults: List<PmexMessage> = emptyList(),
@@ -263,6 +264,7 @@ class MaxSessionManager(context: Context) {
                 }
                 handleChatsPayload(payload)
             }
+            Opcodes.SEARCH_CHATS -> handleChatSearchPayload(payload)
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
@@ -404,6 +406,18 @@ class MaxSessionManager(context: Context) {
             } else {
                 PmexScreen.CHAT_LIST
             },
+            error = null
+        )
+    }
+
+    private fun handleChatSearchPayload(payload: Map<String, Any?>) {
+        val rawChats = payload["chats"] as? List<*> ?: return
+        val chats = rawChats.mapNotNull { item ->
+            parseChat(item as? Map<*, *> ?: return@mapNotNull null)
+        }.distinctBy { it.id }
+        _state.value = _state.value.copy(
+            chatSearchResults = chats,
+            loading = false,
             error = null
         )
     }
@@ -662,6 +676,24 @@ class MaxSessionManager(context: Context) {
                 )
             }
         }
+    }
+
+    fun searchChats(query: String) {
+        val value = query.trim()
+        if (value.isBlank()) {
+            clearChatSearch()
+            return
+        }
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        _state.value = _state.value.copy(chatSearchResults = emptyList(), loading = true, error = null)
+        client.searchChats(value)
+    }
+
+    fun clearChatSearch() {
+        _state.value = _state.value.copy(chatSearchResults = emptyList())
     }
 
     fun refreshChats() {
