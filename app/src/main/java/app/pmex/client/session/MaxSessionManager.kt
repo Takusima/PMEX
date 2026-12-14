@@ -1,7 +1,10 @@
 package app.pmex.client.session
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.database.Cursor
+import android.media.MediaRecorder
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
@@ -25,6 +28,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
@@ -125,6 +129,7 @@ data class PmexUiState(
     val foldersLoading: Boolean = false,
     val calls: List<PmexCallRecord> = emptyList(),
     val callsLoading: Boolean = false,
+    val isRecordingVoice: Boolean = false,
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
     val searchResults: List<PmexMessage> = emptyList(),
@@ -165,6 +170,9 @@ class MaxSessionManager(context: Context) {
     private var passwordTrackId: String? = null
     private var pendingPhone: String = ""
     private var activeChatId: Long? = null
+    private var voiceRecorder: MediaRecorder? = null
+    private var voiceRecordingFile: File? = null
+    private var voiceRecordingStartedAt: Long = 0L
 
     init {
         deviceIdResult.exceptionOrNull()?.let {
@@ -763,6 +771,148 @@ class MaxSessionManager(context: Context) {
 
     fun clearMessageSearch() {
         _state.value = _state.value.copy(searchResults = emptyList())
+    }
+
+    fun startVoiceRecording() {
+        if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            setError("Для записи аудиосообщения нужен доступ к микрофону.")
+            return
+        }
+        if (voiceRecorder != null) return
+
+        val file = File(appContext.cacheDir, "voice-${UUID.randomUUID()}.m4a")
+        val recorder = MediaRecorder()
+        try {
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            recorder.setAudioEncodingBitRate(64000)
+            recorder.setAudioSamplingRate(44100)
+            recorder.setOutputFile(file.absolutePath)
+            recorder.prepare()
+            recorder.start()
+            voiceRecorder = recorder
+            voiceRecordingFile = file
+            voiceRecordingStartedAt = System.currentTimeMillis()
+            _state.value = _state.value.copy(isRecordingVoice = true, error = null)
+        } catch (error: Exception) {
+            runCatching { recorder.release() }
+            file.delete()
+            setError(error.message ?: "Не удалось начать запись аудио.")
+        }
+    }
+
+    fun cancelVoiceRecording() {
+        val recorder = voiceRecorder
+        voiceRecorder = null
+        runCatching { recorder?.stop() }
+        runCatching { recorder?.release() }
+        voiceRecordingFile?.delete()
+        voiceRecordingFile = null
+        voiceRecordingStartedAt = 0L
+        _state.value = _state.value.copy(isRecordingVoice = false)
+    }
+
+    fun stopVoiceRecordingAndSend() {
+        val recorder = voiceRecorder ?: return
+        val file = voiceRecordingFile
+        val duration = (System.currentTimeMillis() - voiceRecordingStartedAt).coerceAtLeast(0L)
+        voiceRecorder = null
+        voiceRecordingFile = null
+        voiceRecordingStartedAt = 0L
+        val stopped = runCatching { recorder.stop() }
+        runCatching { recorder.release() }
+        _state.value = _state.value.copy(isRecordingVoice = false)
+        if (stopped.isFailure || file == null || !file.exists() || file.length() == 0L || duration < 300L) {
+            file?.delete()
+            setError("Запись слишком короткая или не сохранилась.")
+            return
+        }
+        _state.value = _state.value.copy(loading = true, error = null)
+        scope.launch {
+            try {
+                uploadAudioFile(file, duration)
+                _state.value = _state.value.copy(loading = false, error = null)
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = error.message ?: "Не удалось отправить аудиосообщение."
+                )
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    private suspend fun uploadAudioFile(file: File, durationMs: Long) {
+        val chatId = activeChatId ?: error("Чат уже закрыт.")
+        if (!client.isAuthed()) error("Нет активного соединения с MAX.")
+        val response = client.request(
+            Opcodes.GET_UPLOAD_SLOT,
+            mapOf("count" to 1, "type" to 2, "uploaderType" to 1),
+            timeoutMs = 15000
+        )?.payload ?: error("MAX не выдал ссылку для аудиозагрузки.")
+        val info = (response["info"] as? List<*>)?.firstOrNull() as? Map<*, *>
+            ?: error("MAX вернул неверный ответ аудиозагрузки.")
+        val uploadUrl = info["url"]?.toString().orEmpty()
+        val audioId = asLong(info["videoId"])
+        val token = info["token"]?.toString().orEmpty()
+        require(audioId > 0L && token.isNotBlank()) {
+            "MAX не вернул идентификатор или токен аудиофайла."
+        }
+
+        val uri = URL(uploadUrl)
+        require(
+            uri.protocol.equals("https", true) &&
+                (uri.host.equals("au.oneme.ru", true) || uri.host.endsWith(".oneme.ru", true))
+        ) { "MAX вернул недоверенный адрес аудиозагрузки." }
+
+        val pendingAttach = scope.async {
+            withTimeout(30000) {
+                client.frames.first { it.opcode == Opcodes.NOTIF_ATTACH && it.cmd == 0 }
+            }
+        }
+        try {
+            val connection = uri.openConnection() as? HttpURLConnection
+                ?: error("Неверный URL аудиозагрузки.")
+            try {
+                connection.requestMethod = "POST"
+                connection.doOutput = true
+                connection.useCaches = false
+                connection.connectTimeout = 15000
+                connection.readTimeout = 30000
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("Content-Type", "application/octet-stream")
+                connection.setRequestProperty("Content-Range", "bytes 0-${file.length() - 1}/${file.length()}")
+                connection.setFixedLengthStreamingMode(file.length())
+                connection.outputStream.use { output ->
+                    file.inputStream().use { input -> input.copyTo(output, 64 * 1024) }
+                    output.flush()
+                }
+                val status = connection.responseCode
+                if (status !in 200..299) error("MAX отклонил аудиозагрузку: HTTP $status.")
+            } finally {
+                connection.disconnect()
+            }
+            pendingAttach.await()
+            client.sendMessage(
+                chatId = chatId,
+                text = "",
+                postId = System.currentTimeMillis(),
+                attaches = listOf(
+                    mapOf(
+                        "_type" to "AUDIO",
+                        "audioId" to MsgPack.BigInt(audioId),
+                        "token" to token,
+                        "wave" to ByteArray(80),
+                        "duration" to durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+                    )
+                )
+            )
+        } catch (error: Exception) {
+            pendingAttach.cancel()
+            throw error
+        }
     }
 
     fun sendFile(uri: Uri) {
