@@ -280,7 +280,6 @@ class MaxSessionManager(context: Context) {
                 handleChatsPayload(payload)
             }
             Opcodes.LOAD_CONTACTS -> handleContactsPayload(payload)
-            Opcodes.CALL_HISTORY -> handleCallHistoryPayload(payload)
             Opcodes.LOAD_MESSAGES -> handleMessagesPayload(payload)
             Opcodes.SEARCH_MESSAGES -> handleSearchMessagesPayload(payload)
             Opcodes.NOTIF_MESSAGE -> handleMessagePush(payload)
