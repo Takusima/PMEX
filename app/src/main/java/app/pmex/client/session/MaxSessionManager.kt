@@ -20,6 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,7 +36,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.first
 
 enum class PmexScreen {
-    PHONE, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
+    PHONE, QR, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
 }
 
 data class PmexChat(
@@ -159,7 +161,10 @@ data class PmexUiState(
     val searchResults: List<PmexMessage> = emptyList(),
     val mediaMessages: List<PmexMessage> = emptyList(),
     val mediaLoading: Boolean = false,
-    val viewerId: Long = 0L
+    val viewerId: Long = 0L,
+    val qrLink: String? = null,
+    val qrExpiresAt: Long = 0L,
+    val qrPollingIntervalMs: Long = 5000L
 )
 
 /**
@@ -199,6 +204,8 @@ class MaxSessionManager(context: Context) {
     private var voiceRecorder: MediaRecorder? = null
     private var voiceRecordingFile: File? = null
     private var voiceRecordingStartedAt: Long = 0L
+    private var qrPollingJob: Job? = null
+    private var qrTrackId: String? = null
 
     init {
         deviceIdResult.exceptionOrNull()?.let {
@@ -276,6 +283,100 @@ class MaxSessionManager(context: Context) {
                 error = "Не удалось расшифровать сохранённую сессию. Данные не будут отправлены в сеть. Выйдите из аккаунта или очистите данные приложения."
             )
         }
+    }
+
+    fun beginQrLogin() {
+        if (!client.isConnected()) {
+            setError("Нет соединения с MAX. Дождитесь подключения и повторите.")
+            return
+        }
+        qrPollingJob?.cancel()
+        qrPollingJob = null
+        _state.value = _state.value.copy(loading = true, error = null)
+        scope.launch {
+            val payload = client.request(
+                Opcodes.QR_AUTH_REQUEST,
+                emptyMap(),
+                timeoutMs = 15000
+            )?.payload
+            val qrLink = payload?.get("qrLink")?.toString().orEmpty()
+            val trackId = payload?.get("trackId")?.toString().orEmpty()
+            val uri = runCatching { Uri.parse(qrLink) }.getOrNull()
+            if (
+                trackId.isBlank() ||
+                !uri?.scheme.equals("https", true) ||
+                uri?.host != "qr.max.ru"
+            ) {
+                _state.value = _state.value.copy(
+                    loading = false,
+                    error = "MAX не вернул корректный QR-код авторизации."
+                )
+                return@launch
+            }
+            val now = System.currentTimeMillis()
+            val expiresAt = asLong(payload?.get("expiresAt")).takeIf { it > now }
+                ?: now + asLong(payload?.get("ttl")).coerceIn(10000L, 300000L)
+            val pollingMs = asLong(payload?.get("pollingInterval")).coerceIn(1500L, 10000L)
+            qrTrackId = trackId
+            _state.value = _state.value.copy(
+                screen = PmexScreen.QR,
+                qrLink = qrLink,
+                qrExpiresAt = expiresAt,
+                qrPollingIntervalMs = pollingMs,
+                loading = false,
+                error = null
+            )
+            qrPollingJob = scope.launch {
+                while (
+                    _state.value.screen == PmexScreen.QR &&
+                    System.currentTimeMillis() < expiresAt &&
+                    client.isConnected()
+                ) {
+                    delay(pollingMs)
+                    val frame = client.request(
+                        Opcodes.QR_AUTH_POLL,
+                        mapOf("trackId" to trackId),
+                        timeoutMs = 10000
+                    )
+                    val response = frame?.payload
+                    if (frame?.cmd == 3) {
+                        if (_state.value.screen == PmexScreen.QR) {
+                            _state.value = _state.value.copy(
+                                loading = false,
+                                error = serverError(response.orEmpty(), "Не удалось проверить QR-авторизацию.")
+                            )
+                        }
+                        break
+                    }
+                    if (response?.containsKey("tokenAttrs") == true) {
+                        handleVerifyResponse(response)
+                    }
+                }
+                if (_state.value.screen == PmexScreen.QR) {
+                    _state.value = _state.value.copy(
+                        loading = false,
+                        error = if (System.currentTimeMillis() >= expiresAt) {
+                            "Срок действия QR-кода истёк. Запросите новый."
+                        } else {
+                            "Соединение прервано. Повторите вход по QR-коду."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelQrLogin() {
+        qrPollingJob?.cancel()
+        qrPollingJob = null
+        qrTrackId = null
+        _state.value = _state.value.copy(
+            screen = PmexScreen.PHONE,
+            qrLink = null,
+            qrExpiresAt = 0L,
+            loading = false,
+            error = null
+        )
     }
 
     fun requestCode(phone: String) {
@@ -1228,6 +1329,9 @@ class MaxSessionManager(context: Context) {
     }
 
     fun logout() {
+        qrPollingJob?.cancel()
+        qrPollingJob = null
+        qrTrackId = null
         client.disconnect()
         activeChatId = null
         authToken = null
