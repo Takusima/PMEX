@@ -4,6 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -12,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.pmex.client.session.PmexUiState
+import app.pmex.client.session.PmexSticker
 import coil.compose.AsyncImage
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -20,7 +24,7 @@ import java.util.Date
 
 enum class MaxFeaturePage(val title: String) {
     PROFILE("Профиль"), PROFILE_EDIT("Редактировать профиль"), DIGITAL_ID("Цифровой ID"),
-    SETTINGS_LIST("Настройки"), SETTINGS_NOTIFICATIONS("Уведомления"), SETTINGS_PRIVACY("Приватность"),
+    STICKERS("Стикеры"), SETTINGS_LIST("Настройки"), SETTINGS_NOTIFICATIONS("Уведомления"), SETTINGS_PRIVACY("Приватность"),
     SETTINGS_TWO_FACTOR("Пароль для входа"), SETTINGS_MEDIA("Медиа"), SETTINGS_STORAGE("Память"),
     SETTINGS_DEVICES("Устройства"), SETTINGS_MESSAGES("Сообщения"), SETTINGS_APPEARANCE("Оформление"),
     SETTINGS_LANGUAGE("Язык"), SETTINGS_RINGTONES("Звуки"), SETTINGS_STICKERS("Стикеры"),
@@ -41,6 +45,8 @@ fun MaxFeatureScreen(
     onRefreshFolders: () -> Unit,
     onLoadMembers: () -> Unit,
     onLoadMedia: () -> Unit,
+    onRefreshStickers: () -> Unit,
+    onSendSticker: (PmexSticker) -> Unit,
     onLogout: () -> Unit
 ) {
     when (page) {
@@ -52,6 +58,7 @@ fun MaxFeatureScreen(
         MaxFeaturePage.CHAT_PROFILE -> ChatProfilePage(state, onNavigate, onLoadMembers)
         MaxFeaturePage.CHAT_MEMBERS, MaxFeaturePage.CHAT_ADMINS -> MembersPage(state, page)
         MaxFeaturePage.MEDIA -> MediaGalleryPage(state, onLoadMedia)
+        MaxFeaturePage.STICKERS -> StickerPickerPage(state, onRefreshStickers, onSendSticker)
         else -> SettingsDetailPage(page)
     }
 }
@@ -255,6 +262,86 @@ private fun MediaGalleryPage(state: PmexUiState, onLoad: () -> Unit) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+                }
+            }
+        }
+        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable
+private fun StickerPickerPage(
+    state: PmexUiState,
+    onRefresh: () -> Unit,
+    onSend: (PmexSticker) -> Unit
+) {
+    var selectedSet by rememberSaveable { mutableStateOf("all") }
+    val visible = if (selectedSet == "all") state.stickers else {
+        val setId = selectedSet.removePrefix("set:").toLongOrNull() ?: return
+        state.stickers.filter { it.setId == setId }
+    }
+    Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Стикеры", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            TextButton(onClick = onRefresh, enabled = !state.stickersLoading) { Text("Загрузить") }
+        }
+        if (state.stickerSets.isNotEmpty()) {
+            LazyColumn(
+                Modifier.fillMaxWidth().height(46.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = selectedSet == "all",
+                            onClick = { selectedSet = "all" },
+                            label = { Text("Все") }
+                        )
+                        state.stickerSets.forEach { set ->
+                            FilterChip(
+                                selected = selectedSet == set.id,
+                                onClick = { selectedSet = set.id },
+                                label = { Text(set.title, maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        when {
+            state.stickersLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            visible.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Стикеры пока не загружены.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(onClick = onRefresh) { Text("Загрузить наборы") }
+                }
+            }
+            else -> LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(visible, key = { "${it.setId}:${it.id}" }) { sticker ->
+                    val canSend = sticker.type.uppercase() in setOf("IMAGE", "WEBP")
+                    Card(
+                        Modifier.fillMaxWidth().clickable(enabled = canSend) { onSend(sticker) }
+                    ) {
+                        if (sticker.imageUrl != null) {
+                            AsyncImage(
+                                model = sticker.imageUrl,
+                                contentDescription = "Стикер",
+                                modifier = Modifier.fillMaxWidth().height(76.dp).padding(5.dp),
+                                contentScale = ContentScale.Fit
+                            )
+                        } else {
+                            Box(Modifier.fillMaxWidth().height(76.dp), contentAlignment = Alignment.Center) {
+                                Text("✦")
+                            }
                         }
                     }
                 }
