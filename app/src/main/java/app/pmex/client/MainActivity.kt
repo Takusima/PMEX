@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val minimizeDeviceInfo = runCatching {
                 privacySettings.minimizeDeviceInfo.first()
-            }.getOrDefault(false)
+            }.getOrDefault(true)
             session.start(minimizeDeviceInfo)
         }
 
@@ -32,7 +32,7 @@ class MainActivity : ComponentActivity() {
             val blockScreenshots = privacySettings.blockScreenshots
                 .collectAsStateWithLifecycle(initialValue = true)
             val minimizeDeviceInfo = privacySettings.minimizeDeviceInfo
-                .collectAsStateWithLifecycle(initialValue = false)
+                .collectAsStateWithLifecycle(initialValue = true)
 
             SideEffect {
                 if (blockScreenshots.value) {
