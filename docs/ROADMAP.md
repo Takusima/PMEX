@@ -1,6 +1,6 @@
 # PMEX roadmap
 
-## 0.3.0 — functional text MVP
+## 0.3.1 — functional text MVP
 - [x] Kotlin protocol module, pinned source revision and MIT license notice.
 - [x] Disable protocol debug logging by default.
 - [x] Use stable encrypted install ID and actual Android device metadata.
@@ -11,6 +11,8 @@
 - [x] AES-GCM session storage and encrypted account metadata.
 - [x] No persistent plaintext conversation cache.
 - [x] Screenshot protection, backup disabled, minimal manifest.
+- [x] CI runs tests, lint, APK metadata and signature checks.
+- [x] CI publishes the raw APK and checksum to GitHub Releases.
 - [ ] Verify login and messaging against a real test account.
 - [ ] Test Android Keystore on API 26+ devices.
 - [ ] Independent security and APK review.

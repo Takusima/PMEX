@@ -1,4 +1,4 @@
-name: Android build
+name: Android CI
 
 on:
   push:
@@ -15,34 +15,105 @@ concurrency:
 
 jobs:
   build:
+    name: Test and build APK
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
       - name: Set up JDK 17
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platforms;android-36 build-tools;36.0.0'
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.13'
-      - name: Verify and build
+
+      - name: Run unit tests, lint and assemble
         run: gradle --no-daemon testDebugUnitTest lintDebug assembleDebug
-      - name: Calculate APK checksum
-        run: sha256sum app/build/outputs/apk/debug/app-debug.apk > app/build/outputs/apk/debug/SHA256SUMS.txt
-      - name: Upload debug APK
+
+      - name: Validate, rename and checksum APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName = "([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+).*/\1/p' app/build.gradle.kts | head -n 1)"
+          test -n "$VERSION_NAME"
+          test -n "$VERSION_CODE"
+
+          APK_NAME="PMEX-${VERSION_NAME}-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          test "$(stat -c%s "$APK_NAME")" -gt 1000000
+
+          BADGING="$("$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK_NAME")"
+          grep -F "package: name='app.pmex.client.debug' versionCode='$VERSION_CODE' versionName='${VERSION_NAME}-debug'" <<< "$BADGING"
+
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK_NAME"
+          sha256sum "$APK_NAME" > "${APK_NAME}.sha256"
+
+      - name: Upload installable APK
         uses: actions/upload-artifact@v7
         with:
           name: PMEX-debug-apk
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/SHA256SUMS.txt
+            PMEX-*-debug.apk
+            PMEX-*-debug.apk.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
+
+  publish:
+    name: Publish direct APK download
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download built APK
+        uses: actions/download-artifact@v8
+        with:
+          name: PMEX-debug-apk
+          path: dist
+
+      - name: Verify and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK_PATH="$(find dist -maxdepth 1 -type f -name 'PMEX-*-debug.apk' -print -quit)"
+          test -n "$APK_PATH"
+          SHA_PATH="${APK_PATH}.sha256"
+          test -f "$SHA_PATH"
+
+          (cd dist && sha256sum -c "$(basename "$SHA_PATH")")
+
+          APK_NAME="$(basename "$APK_PATH")"
+          VERSION="${APK_NAME#PMEX-}"
+          VERSION="${VERSION%-debug.apk}"
+          TAG="v${VERSION}-debug"
+
+          NOTES="Automated PMEX debug build from commit ${GITHUB_SHA}.\n\nThe APK is signed with the Android debug certificate and can be installed by sideloading. This is a test build, not a Play Store production release. CI ran unit tests, lint, APK package/version validation and signature verification."
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_PATH" "$SHA_PATH" --clobber
+            gh release edit "$TAG" --title "PMEX ${VERSION} debug" --notes "$NOTES"
+          else
+            gh release create "$TAG" "$APK_PATH" "$SHA_PATH" \
+              --target "$GITHUB_SHA" \
+              --title "PMEX ${VERSION} debug" \
+              --notes "$NOTES" \
+              --prerelease
+          fi

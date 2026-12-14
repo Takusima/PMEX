@@ -4,7 +4,23 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
+    ignore:
+      # AGP 9.x is not compatible with this project's Gradle 8.13 toolchain.
+      - dependency-name: "com.android.application"
+        versions: [">= 9.0.0"]
+      - dependency-name: "com.android.library"
+        versions: [">= 9.0.0"]
+      # Kotlin 2.5.0 currently requires Gradle 8.14 or newer.
+      - dependency-name: "org.jetbrains.kotlin.android"
+        versions: [">= 2.5.0"]
+      - dependency-name: "org.jetbrains.kotlin.plugin.compose"
+        versions: [">= 2.5.0"]
+      # This BOM resolves Compose artifacts requiring API 37 / AGP 9.1.
+      - dependency-name: "androidx.compose:compose-bom"
+        versions: [">= 2026.12.00"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
