@@ -148,6 +148,7 @@ object Opcodes {
 
     // Calls
     const val GET_CALL_HISTORY = 76
+    const val CALL_HISTORY = 79
     const val GET_CONVERSATION = 85
     const val VIDEO_CHAT_START = 92
     const val VIDEO_CHAT_JOIN = 94
