@@ -23,20 +23,10 @@ class MaxWebSocket(
         private const val PING_INTERVAL_MS = 30_000L
         private const val RECONNECT_BASE_DELAY_MS = 2_000L
         private const val RECONNECT_MAX_DELAY_MS = 60_000L
-        /**
-         * Лог кадров в logcat. Приложение выставляет BuildConfig.DEBUG
-         * в FreeMAXApp, чтобы в release payload'ы не попадали в логи.
-         */
-        var debug = false
-
-        private fun log(msg: String) { if (debug) println("[$TAG] $msg") }
-        private fun logWarn(msg: String) { if (debug) println("[$TAG WARN] $msg") }
-        private fun logErr(msg: String, e: Throwable? = null) {
-            if (debug) {
-                println("[$TAG ERROR] $msg")
-                e?.printStackTrace()
-            }
-        }
+        // Network payloads, identifiers and connection metadata are never logged.
+        private fun log(msg: String) = Unit
+        private fun logWarn(msg: String) = Unit
+        private fun logErr(msg: String, e: Throwable? = null) = Unit
     }
 
     private val client = OkHttpClient.Builder()

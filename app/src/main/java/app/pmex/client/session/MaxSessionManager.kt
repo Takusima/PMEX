@@ -1,9 +1,7 @@
 package app.pmex.client.session
 
 import android.content.Context
-import android.os.Build
 import android.util.Base64
-import android.webkit.WebSettings
 import com.freemax.api.MaxClient
 import com.freemax.api.protocol.MsgPack
 import com.freemax.api.protocol.Opcodes
@@ -73,22 +71,11 @@ class MaxSessionManager(context: Context) {
     private val deviceId = deviceIdResult.getOrElse { UUID.randomUUID().toString() }
 
     private val client = run {
-        // Never allow frame payloads, raw frames or message content into Logcat.
-        MaxWebSocket.debug = false
-        val metrics = appContext.resources.displayMetrics
-        val screen = "${metrics.widthPixels}x${metrics.heightPixels} ${metrics.densityDpi}dpi"
-        val userAgent = runCatching { WebSettings.getDefaultUserAgent(appContext) }
-            .getOrDefault("Mozilla/5.0 (Linux; Android) AppleWebKit/537.36")
+        // Send only a generic protocol profile. Never read hardware, screen,
+        // OS patch, locale or timezone details for the MAX handshake.
         MaxClient(
             scope = scope,
-            stableDeviceId = deviceId,
-            deviceName = listOf(Build.MANUFACTURER, Build.MODEL)
-                .filter { it.isNotBlank() }.distinct().joinToString(" ").ifBlank { "Android device" },
-            osVersion = "Android ${Build.VERSION.RELEASE}",
-            browserUserAgent = userAgent,
-            screen = screen,
-            timezone = TimeZone.getDefault().id,
-            locale = Locale.getDefault().toLanguageTag()
+            stableDeviceId = deviceId
         )
     }
 
