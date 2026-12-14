@@ -11,11 +11,11 @@ updates:
         versions: [">= 9.0.0"]
       - dependency-name: "com.android.library"
         versions: [">= 9.0.0"]
-      # Kotlin 2.5.0 currently requires Gradle 8.14 or newer.
+      # Keep KGP 2.2.x until Gradle and Kotlin are upgraded together.
       - dependency-name: "org.jetbrains.kotlin.android"
-        versions: [">= 2.5.0"]
+        versions: [">= 2.4.0"]
       - dependency-name: "org.jetbrains.kotlin.plugin.compose"
-        versions: [">= 2.5.0"]
+        versions: [">= 2.4.0"]
       # This BOM resolves Compose artifacts requiring API 37 / AGP 9.1.
       - dependency-name: "androidx.compose:compose-bom"
         versions: [">= 2026.12.00"]
