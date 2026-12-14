@@ -86,12 +86,14 @@ object Opcodes {
 
     // Contacts
     const val LOAD_CONTACTS = 32
+    const val GET_BLOCKED = 36
     const val CONTACTS_PRESENCE = 35
     const val LOAD_PARTICIPANTS = 39
     const val LOOKUP_PHONE = 46
     const val SEARCH_PARTICIPANTS = 59
     const val SEARCH_ALL = 60
     const val LOAD_CONTACT_INFO = 198
+    const val GET_SESSIONS = 96
 
     // Media
     const val GET_ATTACHMENTS = 28
