@@ -237,6 +237,8 @@ fun PMEXApp(
                 state = state,
                 onOpenChat = session::openChat,
                 onRefresh = session::refreshChats,
+                onSearch = session::searchChats,
+                onClearSearch = session::clearChatSearch,
                 onReconnect = session::retryConnection
             )
         }
@@ -419,8 +421,15 @@ private fun ChatListScreen(
     state: PmexUiState,
     onOpenChat: (PmexChat) -> Unit,
     onRefresh: () -> Unit,
+    onSearch: (String) -> Unit,
+    onClearSearch: () -> Unit,
     onReconnect: () -> Unit
 ) {
+    var searchExpanded by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchSubmitted by rememberSaveable { mutableStateOf(false) }
+    val visibleChats = if (searchExpanded && searchSubmitted) state.chatSearchResults else state.chats
+
     Column(modifier.fillMaxSize()) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -429,9 +438,41 @@ private fun ChatListScreen(
             Text("Ваши чаты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onRefresh) { Text("Обновить") }
+            TextButton(onClick = { searchExpanded = !searchExpanded }) {
+                Text(if (searchExpanded) "Скрыть поиск" else "Поиск")
+            }
+        }
+        if (searchExpanded) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it; searchSubmitted = false },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("Название чата") },
+                    singleLine = true
+                )
+                TextButton(
+                    onClick = {
+                        searchSubmitted = searchQuery.isNotBlank()
+                        onSearch(searchQuery)
+                    },
+                    enabled = searchQuery.isNotBlank()
+                ) { Text("Найти") }
+                TextButton(
+                    onClick = {
+                        searchExpanded = false
+                        searchQuery = ""
+                        searchSubmitted = false
+                        onClearSearch()
+                    }
+                ) { Text("Сброс") }
+            }
         }
         ErrorText(state.error, Modifier.padding(horizontal = 16.dp))
-        if (state.chats.isEmpty()) {
+        if (visibleChats.isEmpty()) {
             Column(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -441,6 +482,8 @@ private fun ChatListScreen(
                     CircularProgressIndicator()
                     Spacer(Modifier.height(16.dp))
                     Text(if (state.authenticated) "Загружаем чаты…" else state.status)
+                } else if (searchExpanded && searchSubmitted) {
+                    Text("Совпадений не найдено", style = MaterialTheme.typography.titleLarge)
                 } else {
                     Text("Чатов пока нет", style = MaterialTheme.typography.titleLarge)
                     Text(
@@ -452,7 +495,7 @@ private fun ChatListScreen(
             }
         } else {
             LazyColumn(modifier = Modifier.fillMaxSize()) {
-                items(state.chats, key = { it.id }) { chat ->
+                items(visibleChats, key = { it.id }) { chat ->
                     ChatRow(chat = chat, onClick = { onOpenChat(chat) })
                 }
             }
