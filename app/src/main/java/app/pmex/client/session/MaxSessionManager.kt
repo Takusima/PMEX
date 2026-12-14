@@ -534,7 +534,7 @@ class MaxSessionManager(context: Context) {
         return merged.values.sortedBy { it.time }
     }
 
-    fun sendText(text: String) {
+    fun sendText(text: String, replyToId: Long? = null) {
         val message = text.trim()
         val chatId = activeChatId
         if (message.isBlank() || chatId == null) return
@@ -557,7 +557,54 @@ class MaxSessionManager(context: Context) {
             messages = mergeMessages(_state.value.messages, listOf(optimistic)),
             error = null
         )
-        client.sendMessage(chatId, message, postId = cid)
+        client.sendMessage(chatId, message, postId = cid, replyToId = replyToId)
+    }
+
+    fun editMessage(message: PmexMessage, newText: String) {
+        val chatId = activeChatId ?: return
+        val text = newText.trim()
+        if (message.id <= 0L || text.isBlank() || !message.outgoing) return
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        client.editMessage(chatId, message.id, text)
+        _state.value = _state.value.copy(
+            messages = _state.value.messages.map {
+                if (it.id == message.id) it.copy(text = text) else it
+            },
+            error = null
+        )
+    }
+
+    fun deleteMessage(message: PmexMessage, forAll: Boolean) {
+        val chatId = activeChatId ?: return
+        if (!client.isAuthed()) {
+            setError("Нет активного соединения с MAX.")
+            return
+        }
+        if (message.id > 0L) {
+            client.deleteMessages(chatId, listOf(message.id), forAll)
+        }
+        _state.value = _state.value.copy(
+            messages = _state.value.messages.filterNot {
+                (message.id > 0L && it.id == message.id) ||
+                    (message.id <= 0L && it.cid == message.cid)
+            },
+            error = null
+        )
+    }
+
+    fun reactToMessage(message: PmexMessage, emoji: String) {
+        val chatId = activeChatId ?: return
+        if (message.id <= 0L || !client.isAuthed()) return
+        client.addReaction(chatId, message.id, emoji)
+    }
+
+    fun forwardMessage(message: PmexMessage, targetChatId: Long) {
+        val sourceChatId = activeChatId ?: return
+        if (message.id <= 0L || targetChatId == sourceChatId || !client.isAuthed()) return
+        client.forwardMessage(targetChatId, sourceChatId, message.id)
     }
 
     fun logout() {
