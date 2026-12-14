@@ -268,6 +268,8 @@ fun PMEXApp(
                 onRefreshFolders = session::refreshFolders,
                 onLoadMembers = { state.activeChat?.let(session::loadChatMembers) },
                 onLoadMedia = session::loadChatMedia,
+                onRefreshStickers = session::refreshStickers,
+                onSendSticker = session::sendSticker,
                 onLogout = session::logout
             )
             selectedTab == MainTab.DIGITAL_ID -> MaxFeatureScreen(
@@ -277,6 +279,9 @@ fun PMEXApp(
                 onSaveProfile = session::saveProfile,
                 onRefreshFolders = session::refreshFolders,
                 onLoadMembers = { state.activeChat?.let(session::loadChatMembers) },
+                onLoadMedia = session::loadChatMedia,
+                onRefreshStickers = session::refreshStickers,
+                onSendSticker = session::sendSticker,
                 onLogout = session::logout
             )
             selectedTab == MainTab.CONTACTS -> ContactsScreen(
