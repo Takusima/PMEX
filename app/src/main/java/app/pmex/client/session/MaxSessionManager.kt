@@ -160,7 +160,7 @@ class MaxSessionManager(context: Context) {
         try {
             val token = tokenStore.readToken()
             val viewerId = metadataStore.readViewerId()
-            if (!token.isNullOrBlank() && viewerId > 0L) {
+            if (!token.isNullOrBlank()) {
                 _state.value = _state.value.copy(
                     screen = PmexScreen.CHAT_LIST,
                     status = "Восстановление защищённой сессии…",
@@ -255,6 +255,9 @@ class MaxSessionManager(context: Context) {
                     val id = asLong(contact?.get("id"))
                     if (id > 0L && _state.value.viewerId == 0L) {
                         _state.value = _state.value.copy(viewerId = id)
+                        scope.launch {
+                            runCatching { metadataStore.saveViewerId(id) }
+                        }
                     }
                 }
                 handleChatsPayload(payload)
@@ -337,6 +340,8 @@ class MaxSessionManager(context: Context) {
                 "MAX временно ограничил вход с этого номера. Попробуйте позже."
             "auth.invalid.code", "verify.code.wrong", "code.invalid" ->
                 "Неверный код подтверждения."
+            "captcha.required", "captcha.invalid", "captcha.expired" ->
+                "MAX запросил дополнительную CAPTCHA. В PMEX пока нет встроенного экрана этой проверки; SMS не отправлена."
             "auth.blocked", "error.profile.blocked", "error.profile.suspended" ->
                 "Профиль заблокирован. Восстановление доступно через поддержку MAX."
             else -> payload["localizedMessage"]?.toString()?.takeIf { it.isNotBlank() }
@@ -352,10 +357,10 @@ class MaxSessionManager(context: Context) {
             .takeIf { it > 0L }
             ?: asLong((payload["profile"] as? Map<*, *>)?.let { (it["contact"] as? Map<*, *>)?.get("id") })
 
-        if (token.isNullOrBlank() || userId <= 0L) {
+        if (token.isNullOrBlank()) {
             _state.value = _state.value.copy(
                 loading = false,
-                error = "MAX не вернул данные завершённой сессии. Попробуйте авторизоваться ещё раз."
+                error = "MAX не вернул токен авторизации. Попробуйте подтвердить номер ещё раз."
             )
             return
         }
@@ -363,7 +368,7 @@ class MaxSessionManager(context: Context) {
         scope.launch {
             try {
                 tokenStore.writeToken(token)
-                metadataStore.saveViewerId(userId)
+                if (userId > 0L) metadataStore.saveViewerId(userId)
                 authToken = null
                 passwordTrackId = null
                 client.disconnect()
