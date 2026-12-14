@@ -237,8 +237,6 @@ fun PMEXApp(
                 state = state,
                 onOpenChat = session::openChat,
                 onRefresh = session::refreshChats,
-                onSearch = session::searchChats,
-                onClearSearch = session::clearChatSearch,
                 onReconnect = session::retryConnection
             )
         }
@@ -421,14 +419,16 @@ private fun ChatListScreen(
     state: PmexUiState,
     onOpenChat: (PmexChat) -> Unit,
     onRefresh: () -> Unit,
-    onSearch: (String) -> Unit,
-    onClearSearch: () -> Unit,
     onReconnect: () -> Unit
 ) {
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var searchSubmitted by rememberSaveable { mutableStateOf(false) }
-    val visibleChats = if (searchExpanded && searchSubmitted) state.chatSearchResults else state.chats
+    val visibleChats = if (searchExpanded && searchQuery.isNotBlank()) {
+        state.chats.filter {
+            it.title.contains(searchQuery, ignoreCase = true) ||
+                it.preview.contains(searchQuery, ignoreCase = true)
+        }
+    } else state.chats
 
     Column(modifier.fillMaxSize()) {
         Row(
@@ -449,24 +449,15 @@ private fun ChatListScreen(
             ) {
                 OutlinedTextField(
                     value = searchQuery,
-                    onValueChange = { searchQuery = it; searchSubmitted = false },
+                    onValueChange = { searchQuery = it },
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("Название чата") },
                     singleLine = true
                 )
                 TextButton(
                     onClick = {
-                        searchSubmitted = searchQuery.isNotBlank()
-                        onSearch(searchQuery)
-                    },
-                    enabled = searchQuery.isNotBlank()
-                ) { Text("Найти") }
-                TextButton(
-                    onClick = {
                         searchExpanded = false
                         searchQuery = ""
-                        searchSubmitted = false
-                        onClearSearch()
                     }
                 ) { Text("Сброс") }
             }
@@ -482,7 +473,7 @@ private fun ChatListScreen(
                     CircularProgressIndicator()
                     Spacer(Modifier.height(16.dp))
                     Text(if (state.authenticated) "Загружаем чаты…" else state.status)
-                } else if (searchExpanded && searchSubmitted) {
+                } else if (searchExpanded && searchQuery.isNotBlank()) {
                     Text("Совпадений не найдено", style = MaterialTheme.typography.titleLarge)
                 } else {
                     Text("Чатов пока нет", style = MaterialTheme.typography.titleLarge)
@@ -676,7 +667,7 @@ private fun ConversationScreen(
     onEdit: (PmexMessage) -> Unit,
     onCancelCompose: () -> Unit,
     onReact: (PmexMessage, String) -> Unit,
-    onDelete: (PmexMessage, Boolean) -> Unit,
+    onDelete: (PmexMessage) -> Unit,
     onForward: (PmexMessage, Long) -> Unit,
     onSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
@@ -761,7 +752,7 @@ private fun ConversationScreen(
                         onReply = onReply,
                         onEdit = onEdit,
                         onReact = { emoji -> onReact(message, emoji) },
-                        onDelete = { forAll -> onDelete(message, forAll) },
+                        onDelete = onDeleteMessage@{ onDelete(message) },
                         onForward = { targetChatId -> onForward(message, targetChatId) }
                     )
                 }
@@ -897,14 +888,8 @@ private fun MessageBubble(
                     )
                     DropdownMenuItem(
                         text = { Text("Удалить у меня") },
-                        onClick = { menuExpanded = false; onDelete(false) }
+                        onClick = { menuExpanded = false; onDelete() }
                     )
-                    if (message.outgoing) {
-                        DropdownMenuItem(
-                            text = { Text("Удалить у всех") },
-                            onClick = { menuExpanded = false; onDelete(true) }
-                        )
-                    }
                 } else {
                     DropdownMenuItem(
                         text = { Text("Удалить черновик") },
