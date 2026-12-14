@@ -117,6 +117,7 @@ class MaxSessionManager(context: Context) {
         if (privacyModeEnabled == enabled) return
         privacyModeEnabled = enabled
         client.setPrivacyMode(enabled)
+        pendingPacketTestSeq = null
         if (client.isConnected()) {
             _state.value = _state.value.copy(
                 status = "Применяем настройки конфиденциальности…",
