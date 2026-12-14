@@ -178,8 +178,15 @@ class MaxClient(
      * The response contains a temporary token, not a trackId.
      * CAPTCHA (opcode 224) is a separate optional challenge.
      */
-    fun requestCode(phone: String, language: String = "ru"): Int =
-        requestCodeLegacy(phone, language)
+    fun requestCode(phone: String, language: String = "ru", captchaToken: String? = null): Int =
+        requestCodeLegacy(phone, language, captchaToken)
+
+    fun requestCaptcha(phone: String): Int {
+        val seq = nextSeq()
+        webSocket.sendRequest(seq, Opcodes.PHONE_AUTH_REQUEST,
+            mapOf("source" to "auth", "identifier" to phone))
+        return seq
+    }
 
     /**
      * Verify the SMS code using the temporary token from AUTH_REQUEST (opcode 18).
@@ -190,13 +197,14 @@ class MaxClient(
     /**
      * Legacy auth request (opcode 17) — old flow.
      */
-    fun requestCodeLegacy(phone: String, language: String = "ru"): Int {
+    fun requestCodeLegacy(phone: String, language: String = "ru", captchaToken: String? = null): Int {
         val seq = nextSeq()
-        val payload = mapOf(
+        val payload = mutableMapOf<String, Any?>(
             "phone" to phone,
             "type" to "START_AUTH",
             "language" to language
         )
+        if (!captchaToken.isNullOrBlank()) payload["captchaToken"] = captchaToken
         webSocket.sendRequest(seq, Opcodes.AUTH_REQUEST, payload)
         return seq
     }

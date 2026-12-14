@@ -25,7 +25,7 @@ import java.util.TimeZone
 import java.util.UUID
 
 enum class PmexScreen {
-    PHONE, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
+    PHONE, CAPTCHA, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
 }
 
 data class PmexChat(
@@ -54,6 +54,7 @@ data class PmexUiState(
     val authenticated: Boolean = false,
     val loading: Boolean = false,
     val error: String? = null,
+    val captchaLink: String? = null,
     val chats: List<PmexChat> = emptyList(),
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
@@ -190,8 +191,21 @@ class MaxSessionManager(context: Context) {
             return
         }
         pendingPhone = normalized
-        _state.value = _state.value.copy(loading = true, error = null)
+        _state.value = _state.value.copy(loading = true, error = null, captchaLink = null)
         client.requestCode(normalized)
+    }
+
+    fun submitCaptchaToken(token: String) {
+        if (token.isBlank() || pendingPhone.isBlank()) {
+            setError("Проверка CAPTCHA завершилась без токена. Запросите её заново.")
+            return
+        }
+        _state.value = _state.value.copy(screen = PmexScreen.PHONE, captchaLink = null, loading = true, error = null)
+        client.requestCode(pendingPhone, captchaToken = token)
+    }
+
+    fun cancelCaptcha() {
+        _state.value = _state.value.copy(screen = PmexScreen.PHONE, captchaLink = null, loading = false, error = null)
     }
 
     fun verifyCode(code: String) {
@@ -234,17 +248,21 @@ class MaxSessionManager(context: Context) {
         val payload = frame.payload ?: return
 
         if (frame.cmd == 3) {
-            _state.value = _state.value.copy(
-                loading = false,
-                error = serverError(
-                    payload,
-                    "MAX отклонил запрос. Проверьте номер и повторите попытку."
-                )
-            )
+            if (frame.opcode == Opcodes.AUTH_REQUEST) {
+                _state.value = _state.value.copy(loading = true, error = null,
+                    status = "MAX запросил дополнительную проверку…")
+                client.requestCaptcha(pendingPhone)
+                return
+            }
+            val message = if (frame.opcode == Opcodes.PHONE_AUTH_REQUEST) {
+                "MAX не выдал ссылку на CAPTCHA. " + serverError(payload, "Подождите немного и попробуйте снова.")
+            } else serverError(payload, "MAX отклонил запрос. Проверьте данные и повторите попытку.")
+            _state.value = _state.value.copy(loading = false, captchaLink = null, error = message)
             return
         }
 
         when (frame.opcode) {
+            Opcodes.PHONE_AUTH_REQUEST -> handleCaptchaResponse(payload)
             Opcodes.AUTH_REQUEST -> handlePhoneAuthResponse(payload)
             Opcodes.AUTH -> handleVerifyResponse(payload)
             Opcodes.REGISTER, Opcodes.LOGIN_PASSWORD -> handleTokenResponse(payload)
@@ -267,12 +285,26 @@ class MaxSessionManager(context: Context) {
         }
     }
 
+    private fun handleCaptchaResponse(payload: Map<String, Any?>) {
+        val link = payload["link"]?.toString()?.takeIf {
+            it.startsWith("https://id.vk.ru/") || it.startsWith("https://id.vk.com/")
+        }
+        if (link.isNullOrBlank()) {
+            _state.value = _state.value.copy(loading = false,
+                error = serverError(payload, "MAX запросил дополнительную проверку, но не прислал ссылку CAPTCHA."))
+            return
+        }
+        _state.value = _state.value.copy(screen = PmexScreen.CAPTCHA, captchaLink = link,
+            loading = false, error = null, status = "Пройдите проверку MAX")
+    }
+
     private fun handlePhoneAuthResponse(payload: Map<String, Any?>) {
         val token = payload["token"]?.toString()?.takeIf { it.isNotBlank() }
         if (token != null) {
             authToken = token
             _state.value = _state.value.copy(
                 screen = PmexScreen.CODE,
+                captchaLink = null,
                 loading = false,
                 error = null
             )
@@ -332,7 +364,9 @@ class MaxSessionManager(context: Context) {
     }
 
     private fun serverError(payload: Map<String, Any?>, fallback: String): String {
-        val code = payload["error"]?.toString()?.lowercase().orEmpty()
+        val nestedError = payload["error"] as? Map<*, *>
+        val code = (nestedError?.get("code") ?: nestedError?.get("type")
+            ?: payload["errorCode"] ?: payload["error"])?.toString()?.lowercase().orEmpty()
         return when (code) {
             "login.flood", "too.many.requests" ->
                 "Слишком много запросов. Подождите и попробуйте позже."
@@ -344,7 +378,8 @@ class MaxSessionManager(context: Context) {
                 "MAX запросил дополнительную CAPTCHA. В PMEX пока нет встроенного экрана этой проверки; SMS не отправлена."
             "auth.blocked", "error.profile.blocked", "error.profile.suspended" ->
                 "Профиль заблокирован. Восстановление доступно через поддержку MAX."
-            else -> payload["localizedMessage"]?.toString()?.takeIf { it.isNotBlank() }
+            else -> nestedError?.get("message")?.toString()?.takeIf { it.isNotBlank() }
+                ?: payload["localizedMessage"]?.toString()?.takeIf { it.isNotBlank() }
                 ?: payload["message"]?.toString()?.takeIf { it.isNotBlank() }
                 ?: fallback
         }

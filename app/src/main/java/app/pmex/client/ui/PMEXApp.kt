@@ -1,5 +1,15 @@
 package app.pmex.client.ui
 
+import org.json.JSONObject
+
+import androidx.compose.ui.viewinterop.AndroidView
+
+import android.webkit.WebResourceRequest
+
+import android.webkit.WebViewClient
+
+import android.webkit.WebView
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -134,6 +144,12 @@ fun PMEXApp(
                 onLogout = session::logout,
                 authenticated = state.authenticated
             )
+            state.screen == PmexScreen.CAPTCHA -> CaptchaScreen(
+                modifier = Modifier.padding(padding),
+                link = state.captchaLink.orEmpty(),
+                onToken = session::submitCaptchaToken,
+                onBack = session::cancelCaptcha
+            )
             state.screen == PmexScreen.PHONE -> PhoneScreen(
                 modifier = Modifier.padding(padding),
                 phone = phone,
@@ -207,6 +223,85 @@ fun PMEXApp(
                 onReconnect = session::retryConnection
             )
         }
+    }
+}
+
+@Composable
+private fun CaptchaScreen(
+    modifier: Modifier,
+    link: String,
+    onToken: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    var pageError by remember(link) { mutableStateOf<String?>(null) }
+    Column(modifier = modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Проверка MAX", style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            TextButton(onClick = onBack) { Text("Назад") }
+        }
+        Text("Пройдите проверку безопасности. После успешного завершения PMEX повторит запрос SMS-кода.",
+            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (pageError != null) ErrorText(pageError, Modifier.padding(16.dp))
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                WebView(context).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                            val uri = request.url
+                            if (uri.scheme == "pmexcaptcha" && uri.host == "success") {
+                                val token = uri.getQueryParameter("token")
+                                if (!token.isNullOrBlank()) onToken(token)
+                                else pageError = "VK ID не вернул токен проверки."
+                                return true
+                            }
+                            return false
+                        }
+                        override fun onReceivedError(view: WebView, request: WebResourceRequest,
+                            error: android.webkit.WebResourceError) {
+                            if (request.isForMainFrame) pageError =
+                                "Не удалось загрузить проверку. Проверьте интернет и попробуйте ещё раз."
+                        }
+                    }
+                    val quotedLink = JSONObject.quote(link)
+                    val html = """
+                        <!doctype html><html lang="ru"><head>
+                        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+                        <meta charset="utf-8"><style>
+                        html,body{margin:0;padding:12px;background:#fff;color:#111;font-family:Arial,sans-serif}
+                        #captcha{width:100%;min-height:220px}#status{font-size:14px;color:#555;padding:12px}
+                        </style></head><body>
+                        <div id="status">Загрузка проверки безопасности…</div><div id="captcha"></div>
+                        <script type="module">
+                          import { CaptchaWidget } from 'https://esm.sh/@vkid/captcha@2.0.0';
+                          const widget = new CaptchaWidget();
+                          widget.on('captcha: success', ({ token }) => {
+                            document.getElementById('status').textContent = 'Проверка пройдена. Возвращаемся в PMEX…';
+                            window.location.href = 'pmexcaptcha://success?token=' + encodeURIComponent(token);
+                          });
+                          widget.on('captcha: token expired', () => {
+                            document.getElementById('status').textContent = 'Срок проверки истёк. Вернитесь назад и запросите новую проверку.';
+                          });
+                          try {
+                            await widget.render({ link: $quotedLink, container: '#captcha', lang: 'ru' });
+                            document.getElementById('status').textContent = 'Подтвердите, что вы не робот.';
+                          } catch (e) {
+                            document.getElementById('status').textContent = 'Не удалось открыть виджет проверки. Проверьте соединение и вернитесь назад.';
+                          }
+                        </script></body></html>
+                    """.trimIndent()
+                    loadDataWithBaseURL("https://web.max.ru/", html, "text/html", "UTF-8", null)
+                }
+            },
+            update = { }
+        )
     }
 }
 
