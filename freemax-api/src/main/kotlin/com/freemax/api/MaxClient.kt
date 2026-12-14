@@ -22,7 +22,7 @@ class MaxClient(
         private const val TAG = "MaxClient"
     }
 
-    private val webSocket = MaxWebSocket(scope) { onConnected() }
+    private val webSocket = MaxWebSocket(scope, { onConnected() }, browserUserAgent)
     private var seqCounter = 0
     private var loggedIn = false
     private var savedAuth: Map<String, Any?>? = null

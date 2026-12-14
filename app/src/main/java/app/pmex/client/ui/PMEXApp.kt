@@ -1,5 +1,7 @@
 package app.pmex.client.ui
 
+import android.webkit.CookieManager
+
 import org.json.JSONObject
 
 import androidx.compose.ui.viewinterop.AndroidView
@@ -248,6 +250,7 @@ private fun CaptchaScreen(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
                 WebView(context).apply {
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
                     settings.javaScriptCanOpenWindowsAutomatically = true
