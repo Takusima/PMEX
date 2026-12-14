@@ -97,7 +97,10 @@ data class PmexAttachment(
     val size: Long = 0L,
     val token: String? = null,
     val mediaId: Long = 0L,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val stickerId: Long = 0L,
+    val stickerSetId: Long = 0L,
+    val stickerType: String? = null
 )
 
 data class PmexContact(
@@ -741,7 +744,10 @@ class MaxSessionManager(context: Context) {
                 size = asLong(attach["fileSize"] ?: attach["size"]).coerceAtLeast(0L),
                 token = attach["token"]?.toString(),
                 mediaId = asLong(attach["fileId"] ?: attach["audioId"] ?: attach["videoId"]),
-                durationMs = asLong(attach["duration"]).coerceAtLeast(0L)
+                durationMs = asLong(attach["duration"]).coerceAtLeast(0L),
+                stickerId = asLong(attach["stickerId"]),
+                stickerSetId = asLong(attach["setId"]),
+                stickerType = attach["stickerType"]?.toString()
             )
         }
         val text = map["text"]?.toString()?.takeIf { it.isNotBlank() }
