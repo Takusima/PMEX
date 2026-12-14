@@ -2,6 +2,7 @@ package app.pmex.client.session
 
 import android.content.Context
 import android.os.Build
+import android.os.SystemClock
 import android.util.Base64
 import android.webkit.WebSettings
 import com.freemax.api.MaxClient
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.util.Locale
 import java.util.TimeZone
@@ -26,6 +28,10 @@ import java.util.UUID
 
 enum class PmexScreen {
     PHONE, CAPTCHA, CODE, REGISTER, PASSWORD, CHAT_LIST, CONVERSATION
+}
+
+enum class PacketTestStatus {
+    IDLE, RUNNING, SUCCESS, FAILED
 }
 
 data class PmexChat(
@@ -55,6 +61,9 @@ data class PmexUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val captchaLink: String? = null,
+    val packetTestStatus: PacketTestStatus = PacketTestStatus.IDLE,
+    val packetTestMessage: String? = null,
+    val packetTestLatencyMs: Long? = null,
     val chats: List<PmexChat> = emptyList(),
     val activeChat: PmexChat? = null,
     val messages: List<PmexMessage> = emptyList(),
@@ -100,6 +109,54 @@ class MaxSessionManager(context: Context) {
     private var passwordTrackId: String? = null
     private var pendingPhone: String = ""
     private var activeChatId: Long? = null
+    private var pendingPacketTestSeq: Int? = null
+    private var packetTestStartedAt: Long = 0L
+    private var privacyModeEnabled = false
+
+    fun setPrivacyMode(enabled: Boolean) {
+        if (privacyModeEnabled == enabled) return
+        privacyModeEnabled = enabled
+        client.setPrivacyMode(enabled)
+        if (client.isConnected()) {
+            _state.value = _state.value.copy(
+                status = "Применяем настройки конфиденциальности…",
+                packetTestStatus = PacketTestStatus.IDLE,
+                packetTestMessage = null,
+                packetTestLatencyMs = null
+            )
+            client.reconnectNow()
+        }
+    }
+
+    fun runPacketTest() {
+        if (!client.isAuthed()) {
+            _state.value = _state.value.copy(
+                packetTestStatus = PacketTestStatus.FAILED,
+                packetTestMessage = "Нет активного соединения с MAX. Повторите после подключения.",
+                packetTestLatencyMs = null
+            )
+            return
+        }
+        val seq = client.loadChats()
+        pendingPacketTestSeq = seq
+        packetTestStartedAt = SystemClock.elapsedRealtime()
+        _state.value = _state.value.copy(
+            packetTestStatus = PacketTestStatus.RUNNING,
+            packetTestMessage = "Отправлен безопасный запрос чтения списка чатов. Ожидаем ответ сервера…",
+            packetTestLatencyMs = null
+        )
+        scope.launch {
+            delay(12_000L)
+            if (pendingPacketTestSeq == seq) {
+                pendingPacketTestSeq = null
+                _state.value = _state.value.copy(
+                    packetTestStatus = PacketTestStatus.FAILED,
+                    packetTestMessage = "Ответ MAX не получен за 12 секунд.",
+                    packetTestLatencyMs = null
+                )
+            }
+        }
+    }
 
     init {
         deviceIdResult.exceptionOrNull()?.let {
@@ -246,6 +303,24 @@ class MaxSessionManager(context: Context) {
 
     private fun handleFrame(frame: WsFrame) {
         val payload = frame.payload ?: return
+
+        if (frame.seq == pendingPacketTestSeq && frame.opcode == Opcodes.LOAD_CHATS) {
+            pendingPacketTestSeq = null
+            val elapsed = (SystemClock.elapsedRealtime() - packetTestStartedAt).coerceAtLeast(0L)
+            if (frame.cmd == 3) {
+                _state.value = _state.value.copy(
+                    packetTestStatus = PacketTestStatus.FAILED,
+                    packetTestMessage = serverError(payload, "MAX отклонил диагностический запрос."),
+                    packetTestLatencyMs = elapsed
+                )
+            } else {
+                _state.value = _state.value.copy(
+                    packetTestStatus = PacketTestStatus.SUCCESS,
+                    packetTestMessage = "Пакет отправлен, ответ MAX получен.",
+                    packetTestLatencyMs = elapsed
+                )
+            }
+        }
 
         if (frame.cmd == 3) {
             if (frame.opcode == Opcodes.AUTH_REQUEST) {

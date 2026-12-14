@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.SideEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.compose.runtime.LaunchedEffect
 import app.pmex.client.storage.preferences.PrivacySettingsRepository
 import app.pmex.client.ui.PMEXApp
 import app.pmex.client.ui.theme.PMEXTheme
@@ -24,6 +25,12 @@ class MainActivity : ComponentActivity() {
         setContent {
             val blockScreenshots = privacySettings.blockScreenshots
                 .collectAsStateWithLifecycle(initialValue = true)
+            val minimizeDeviceInfo = privacySettings.minimizeDeviceInfo
+                .collectAsStateWithLifecycle(initialValue = false)
+
+            LaunchedEffect(minimizeDeviceInfo.value) {
+                session.setPrivacyMode(minimizeDeviceInfo.value)
+            }
 
             SideEffect {
                 if (blockScreenshots.value) {
@@ -42,6 +49,10 @@ class MainActivity : ComponentActivity() {
                     blockScreenshots = blockScreenshots.value,
                     onBlockScreenshotsChange = { enabled ->
                         lifecycleScope.launch { privacySettings.setBlockScreenshots(enabled) }
+                    },
+                    minimizeDeviceInfo = minimizeDeviceInfo.value,
+                    onMinimizeDeviceInfoChange = { enabled ->
+                        lifecycleScope.launch { privacySettings.setMinimizeDeviceInfo(enabled) }
                     }
                 )
             }

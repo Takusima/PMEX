@@ -23,11 +23,23 @@ class PrivacySettingsRepository(context: Context) {
         }
         .map { preferences -> preferences[BLOCK_SCREENSHOTS] ?: true }
 
+    val minimizeDeviceInfo: Flow<Boolean> = dataStore.data
+        .catch { error ->
+            if (error is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
+            else throw error
+        }
+        .map { preferences -> preferences[MINIMIZE_DEVICE_INFO] ?: false }
+
     suspend fun setBlockScreenshots(enabled: Boolean) {
         dataStore.edit { preferences -> preferences[BLOCK_SCREENSHOTS] = enabled }
     }
 
+    suspend fun setMinimizeDeviceInfo(enabled: Boolean) {
+        dataStore.edit { preferences -> preferences[MINIMIZE_DEVICE_INFO] = enabled }
+    }
+
     private companion object {
         val BLOCK_SCREENSHOTS = booleanPreferencesKey("block_screenshots")
+        val MINIMIZE_DEVICE_INFO = booleanPreferencesKey("minimize_device_info")
     }
 }

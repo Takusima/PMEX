@@ -20,6 +20,8 @@ class MaxClient(
 ) {
     companion object {
         private const val TAG = "MaxClient"
+        private const val GENERIC_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"
     }
 
     private val webSocket = MaxWebSocket(scope, { onConnected() }, browserUserAgent)
@@ -27,6 +29,13 @@ class MaxClient(
     private var loggedIn = false
     private var savedAuth: Map<String, Any?>? = null
     private var awaitingLoginConfig = false
+    @Volatile private var privacyModeEnabled = false
+
+    /** Mask optional device fingerprint fields sent during LOGIN. */
+    fun setPrivacyMode(enabled: Boolean) {
+        privacyModeEnabled = enabled
+        webSocket.setUserAgent(if (enabled) GENERIC_USER_AGENT else browserUserAgent)
+    }
 
     val state: StateFlow<ConnectionState> = webSocket.state
     val frames: SharedFlow<WsFrame> = webSocket.frames
@@ -99,21 +108,24 @@ class MaxClient(
         return -1
     }
 
-    private fun userAgentPayload(): Map<String, Any?> = mapOf(
-        "userAgent" to mapOf(
-            "deviceType" to "WEB",
-            "locale" to locale,
-            "deviceLocale" to locale,
-            "osVersion" to osVersion,
-            "deviceName" to deviceName,
-            "headerUserAgent" to browserUserAgent,
-            "isPwa" to false,
-            "appVersion" to "26.9.1",
-            "screen" to screen,
-            "timezone" to timezone
-        ),
-        "deviceId" to stableDeviceId
-    )
+    private fun userAgentPayload(): Map<String, Any?> {
+        val minimal = privacyModeEnabled
+        return mapOf(
+            "userAgent" to mapOf(
+                "deviceType" to "WEB",
+                "locale" to if (minimal) "ru" else locale,
+                "deviceLocale" to if (minimal) "ru" else locale,
+                "osVersion" to if (minimal) "Android" else osVersion,
+                "deviceName" to if (minimal) "Android device" else deviceName,
+                "headerUserAgent" to if (minimal) GENERIC_USER_AGENT else browserUserAgent,
+                "isPwa" to false,
+                "appVersion" to "26.9.1",
+                "screen" to if (minimal) "unknown" else screen,
+                "timezone" to if (minimal) "UTC" else timezone
+            ),
+            "deviceId" to stableDeviceId
+        )
+    }
 
     private fun onConnected() {
         // Web client sends LOGIN anonymously first, even with savedAuth
